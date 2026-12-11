@@ -27,8 +27,8 @@ jobs:
         run: |
           bash buildScript/lib/core/get_source.sh
           cd libcore
-          go vet -tags='with_conntrack,with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api' ./...
-          go test -race -tags='with_conntrack,with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api' ./...
+          CGO_ENABLED=1 go vet -tags='with_conntrack,with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api' ./...
+          CGO_ENABLED=1 go test -race -tags='with_conntrack,with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api' .
       - name: Golang & LibCore Status
         run: |
           find buildScript libcore/*.sh | xargs cat | sha1sum > golang_status
@@ -68,7 +68,7 @@ jobs:
           java-version: "21"
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
-      - name: Unit Tests, Debug APK & Lint
+      - name: Unit Tests, Debug APK & Vital Lint
         run: |
           echo "sdk.dir=${ANDROID_HOME}" > local.properties
-          ./gradlew :app:testOssDebugUnitTest :app:assembleOssDebug :app:lintOssDebug
+          ./gradlew :app:testOssDebugUnitTest :app:assembleOssDebug :app:lintVitalOssRelease

@@ -99,7 +99,11 @@ object SubscriptionUpdater {
                         R.string.subscription_update_message, profile.displayName()
                     )
                 )
-                nm.notify(2, notification.build())
+                try {
+                    nm.notify(2, notification.build())
+                } catch (e: SecurityException) {
+                    Logs.w(e)
+                }
 
                 GroupUpdater.executeUpdate(profile, false)
             }

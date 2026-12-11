@@ -14,6 +14,7 @@ import androidx.activity.addCallback
 import androidx.annotation.IdRes
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
 import androidx.preference.PreferenceDataStore
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.navigation.NavigationView
@@ -163,7 +164,7 @@ class MainActivity : ThemedActivity(),
         private const val MAX_SUBSCRIPTION_ENCODED_QUERY_LENGTH = 64 * 1024
 
         internal fun isAllowedSubscriptionUrl(rawUrl: String): Boolean {
-            val parsed = runCatching { Uri.parse(rawUrl.trim()) }.getOrNull() ?: return false
+            val parsed = runCatching { rawUrl.trim().toUri() }.getOrNull() ?: return false
             val scheme = parsed.scheme?.lowercase() ?: return false
             if (scheme != "http" && scheme != "https") return false
             return !parsed.host.isNullOrBlank()

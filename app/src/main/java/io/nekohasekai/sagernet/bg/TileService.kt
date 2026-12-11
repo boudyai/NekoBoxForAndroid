@@ -7,7 +7,8 @@ import android.net.VpnService as AndroidVpnService
 import android.os.Build
 import android.os.RemoteException
 import android.service.quicksettings.Tile
-import androidx.annotation.RequiresApi
+import androidx.core.service.quicksettings.PendingIntentActivityWrapper
+import androidx.core.service.quicksettings.TileServiceCompat
 import io.nekohasekai.sagernet.Key
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.SagerNet
@@ -20,7 +21,6 @@ import io.nekohasekai.sagernet.ktx.runOnDefaultDispatcher
 import io.nekohasekai.sagernet.ui.VpnRequestActivity
 import android.service.quicksettings.TileService as BaseTileService
 
-@RequiresApi(24)
 class TileService : BaseTileService(), SagerConnection.Callback {
     private val iconIdle by lazy { Icon.createWithResource(this, R.drawable.ic_service_idle) }
     private val iconBusy by lazy { Icon.createWithResource(this, R.drawable.ic_service_busy) }
@@ -128,18 +128,14 @@ class TileService : BaseTileService(), SagerConnection.Callback {
                 if (DataStore.serviceMode == Key.MODE_VPN && AndroidVpnService.prepare(this) != null) {
                     val intent = Intent(this, VpnRequestActivity::class.java)
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                        val pi = PendingIntent.getActivity(
-                            this,
-                            0,
-                            intent,
-                            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-                        )
-                        startActivityAndCollapse(pi)
-                    } else {
-                        @Suppress("DEPRECATION")
-                        startActivityAndCollapse(intent)
-                    }
+                    val wrapper = PendingIntentActivityWrapper(
+                        this,
+                        0,
+                        intent,
+                        PendingIntent.FLAG_UPDATE_CURRENT,
+                        false
+                    )
+                    TileServiceCompat.startActivityAndCollapse(this, wrapper)
                 } else {
                     SagerNet.startService()
                 }
