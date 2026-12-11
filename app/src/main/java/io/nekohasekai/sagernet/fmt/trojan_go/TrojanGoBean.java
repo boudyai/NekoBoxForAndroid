@@ -14,63 +14,63 @@ import moe.matsuri.nb4a.utils.JavaUtil;
 public class TrojanGoBean extends AbstractBean {
 
     /**
-     * Trojan 的密码。
-     * 不可省略，不能为空字符串，不建议含有非 ASCII 可打印字符。
-     * 必须使用 encodeURIComponent 编码。
+     * Trojan password.
+     * Required, must not be empty, and non-ASCII printable characters are discouraged.
+     * Must be encoded with encodeURIComponent.
      */
     public String password;
 
     /**
-     * 自定义 TLS 的 SNI。
-     * 省略时默认与 trojan-host 同值。不得为空字符串。
+     * Custom TLS SNI.
+     * When omitted, defaults to trojan-host. Must not be empty.
      * <p>
-     * 必须使用 encodeURIComponent 编码。
+     * Must be encoded with encodeURIComponent.
      */
     public String sni;
 
     /**
-     * 传输类型。
-     * 省略时默认为 original，但不可为空字符串。
-     * 目前可选值只有 original 和 ws，未来可能会有 h2、h2+ws 等取值。
+     * Transport type.
+     * Defaults to "original" when omitted; must not be empty.
+     * Supported values are "original" and "ws" (future values may include "h2", "h2+ws", etc.).
      * <p>
-     * 当取值为 original 时，使用原始 Trojan 传输方式，无法方便通过 CDN。
-     * 当取值为 ws 时，使用 wss 作为传输层。
+     * "original" uses the standard Trojan transport and cannot easily pass through a CDN.
+     * "ws" uses WSS as the transport layer.
      */
     public String type;
 
     /**
-     * 自定义 HTTP Host 头。
-     * 可以省略，省略时值同 trojan-host。
-     * 可以为空字符串，但可能带来非预期情形。
+     * Custom HTTP Host header.
+     * Optional; defaults to trojan-host when omitted.
+     * May be empty, though this can lead to unexpected behavior.
      * <p>
-     * 警告：若你的端口非标准端口（不是 80 / 443），RFC 标准规定 Host 应在主机名后附上端口号，例如 example.com:44333。至于是否遵守，请自行斟酌。
+     * Warning: For non-standard ports (not 80 / 443), RFC specifies appending the port to the Host
+     * header (e.g., example.com:44333). Decide whether to follow this based on your server setup.
      * <p>
-     * 必须使用 encodeURIComponent 编码。
+     * Must be encoded with encodeURIComponent.
      */
     public String host;
 
     /**
-     * 当传输类型 type 取 ws、h2、h2+ws 时，此项有效。
-     * 不可省略，不可为空。
-     * 必须以 / 开头。
-     * 可以使用 URL 中的 & # ? 等字符，但应当是合法的 URL 路径。
+     * Effective when transport type is ws, h2, or h2+ws.
+     * Required and must not be empty.
+     * Must start with "/".
+     * May contain URL characters such as &, #, ?, as long as it is a valid URL path.
      * <p>
-     * 必须使用 encodeURIComponent 编码。
+     * Must be encoded with encodeURIComponent.
      */
     public String path;
 
     /**
-     * 用于保证 Trojan 流量密码学安全的加密层。
-     * 可省略，默认为 none，即不使用加密。
-     * 不可以为空字符串。
+     * Encryption layer for cryptographic security of Trojan traffic.
+     * Optional; defaults to "none" (no extra encryption). Must not be empty.
      * <p>
-     * 必须使用 encodeURIComponent 编码。
+     * Must be encoded with encodeURIComponent.
      * <p>
-     * 使用 Shadowsocks 算法进行流量加密时，其格式为：
+     * When using Shadowsocks encryption, the format is:
      * <p>
      * ss;method:password
      * <p>
-     * 其中 ss 是固定内容，method 是加密方法，必须为下列之一：
+     * where "ss" is literal and "method" must be one of:
      * <p>
      * aes-128-gcm
      * aes-256-gcm
@@ -79,8 +79,8 @@ public class TrojanGoBean extends AbstractBean {
     public String encryption;
 
     /**
-     * 额外的插件选项。本字段保留。
-     * 可省略，但不可以为空字符串。
+     * Additional plugin options (reserved field).
+     * Optional, but must not be empty.
      */
     // not used in NB4A
     public String plugin;

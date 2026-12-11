@@ -29,10 +29,10 @@ func extractAssets() {
 	extract(yacdDstFolder)
 }
 
-// 这里解压的是 apk 里面的
+// Extracts assets bundled inside the APK.
 func extractAssetName(name string, useOfficialAssets bool) error {
-	// 支持非官方源的，就是 replaceable，放 Android 目录
-	// 不支持非官方源的，就放 file 目录
+	// Assets supporting unofficial sources are replaceable and stored in the external Android directory;
+	// assets that do not support unofficial sources are stored in the internal files directory.
 	replaceable := true
 
 	var version string
@@ -84,7 +84,7 @@ func extractAssetName(name string, useOfficialAssets bool) error {
 		// assetFileMissing
 		doExtract = true
 	} else if useOfficialAssets || !replaceable {
-		// 官方源升级
+		// Upgrade official assets
 		b, err := os.ReadFile(dir + version)
 		if err != nil {
 			// versionFileMissing
@@ -105,7 +105,7 @@ func extractAssetName(name string, useOfficialAssets bool) error {
 			}
 		}
 	} else {
-		//非官方源不升级
+		// Do not upgrade unofficial assets
 	}
 
 	if !doExtract {

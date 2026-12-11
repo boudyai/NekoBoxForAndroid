@@ -683,7 +683,7 @@ fun buildConfig(
                         Toast.LENGTH_LONG
                     ).show()
                 } else {
-                    // block 改用新的写法
+                    // Use the new rule action syntax for block rules
                     if (ruleObj.outbound == TAG_BLOCK) {
                         ruleObj.outbound = null
                         ruleObj.action = "reject"
@@ -694,7 +694,7 @@ fun buildConfig(
             }
         }
 
-        // 对 rule_set tag 去重
+        // Deduplicate rule_set tags
         if (route.rule_set != null) {
             route.rule_set = route.rule_set.distinctBy { it.tag }
         }

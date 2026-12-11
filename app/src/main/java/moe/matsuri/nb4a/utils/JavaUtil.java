@@ -80,7 +80,7 @@ public class JavaUtil {
             String huaweiWebViewDir = "/app_hws_webview";
             String lockFile = "/webview_data.lock";
             String processName = Application.getProcessName();
-            if (!BuildConfig.APPLICATION_ID.equals(processName)) {//判断不等于默认进程名称
+            if (!BuildConfig.APPLICATION_ID.equals(processName)) { // Not the default main process
                 suffix = TextUtils.isEmpty(processName) ? context.getPackageName() : processName;
                 WebView.setDataDirectorySuffix(suffix);
                 suffix = "_" + suffix;
@@ -89,11 +89,11 @@ public class JavaUtil {
                     pathSet.add(dataPath + huaweiWebViewDir + suffix + lockFile);
                 }
             } else {
-                //主进程
+                // Main process
                 suffix = "_" + processName;
-                pathSet.add(dataPath + webViewDir + lockFile);//默认未添加进程名后缀
-                pathSet.add(dataPath + webViewDir + suffix + lockFile);//系统自动添加了进程名后缀
-                if (checkIsHuaweiRom()) {//部分华为手机更改了webview目录名
+                pathSet.add(dataPath + webViewDir + lockFile); // Default path without process suffix
+                pathSet.add(dataPath + webViewDir + suffix + lockFile); // Path with system-added process suffix
+                if (checkIsHuaweiRom()) { // Some Huawei devices use a custom WebView directory name
                     pathSet.add(dataPath + huaweiWebViewDir + lockFile);
                     pathSet.add(dataPath + huaweiWebViewDir + suffix + lockFile);
                 }

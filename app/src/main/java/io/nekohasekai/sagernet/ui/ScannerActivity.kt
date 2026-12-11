@@ -48,7 +48,7 @@ class ScannerActivity : ThemedActivity(),
             setHomeAsUpIndicator(R.drawable.ic_navigation_close)
         }
 
-        // 二维码库
+        // QR code scanner library
         initCameraScan()
         startCamera()
         binding.ivFlashlight.setOnClickListener { toggleTorchState() }
@@ -105,9 +105,9 @@ class ScannerActivity : ThemedActivity(),
     var importedN = AtomicInteger(0)
 
     /**
-     * 接收扫码结果回调
-     * @param result 扫码结果
-     * @return 返回true表示拦截，将不自动执行后续逻辑，为false表示不拦截，默认不拦截
+     * Receives QR scan result callback.
+     * @param result Scan result
+     * @return true to intercept and suppress default follow-up handling; false otherwise (default: false)
      */
     override fun onScanResultCallback(result: Result?): Boolean {
         return onScanResultCallback(result, false)
@@ -153,7 +153,7 @@ class ScannerActivity : ThemedActivity(),
     }
 
     /**
-     * 初始化CameraScan
+     * Initialize CameraScan.
      */
     fun initCameraScan() {
         cameraScan = DefaultCameraScan(this, binding.previewView)
@@ -163,7 +163,7 @@ class ScannerActivity : ThemedActivity(),
     }
 
     /**
-     * 启动相机预览
+     * Start camera preview.
      */
     fun startCamera() {
         if (PermissionUtils.checkPermission(this, Manifest.permission.CAMERA)) {
@@ -177,14 +177,14 @@ class ScannerActivity : ThemedActivity(),
     }
 
     /**
-     * 释放相机
+     * Release camera resources.
      */
     private fun releaseCamera() {
         cameraScan.release()
     }
 
     /**
-     * 切换闪光灯状态（开启/关闭）
+     * Toggle flashlight state (on/off).
      */
     protected fun toggleTorchState() {
         val isTorch = cameraScan.isTorchEnabled
@@ -204,7 +204,7 @@ class ScannerActivity : ThemedActivity(),
     }
 
     /**
-     * 请求Camera权限回调结果
+     * Handle camera permission request result.
      * @param permissions
      * @param grantResults
      */

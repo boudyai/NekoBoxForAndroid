@@ -85,7 +85,7 @@ fun JSONObject.getBool(name: String): Boolean? {
 }
 
 
-// 重名了喵
+// Renamed to avoid signature collision with standard getInt
 fun JSONObject.getIntNya(name: String): Int? {
     return try {
         getInt(name)
