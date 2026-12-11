@@ -2,65 +2,40 @@ package libcore
 
 import (
 	"fmt"
-	"io"
-	"path/filepath"
+	geosites "libcore/geosite"
 
-	geosites "github.com/sagernet/sing-box/common/geosite"
 	C "github.com/sagernet/sing-box/constant"
-	"github.com/sagernet/sing-box/nekoutils"
 	"github.com/sagernet/sing-box/option"
 )
 
-type geosite struct {
-	geositeReader *geosites.Reader
+type geositeDB struct {
+	reader *geosites.Reader
 }
 
-func (g *geosite) Open(path string) error {
-	geositeReader, _, err := geosites.Open(path)
-	g.geositeReader = geositeReader
-	return err
+func openGeoSiteDB(path string) (*geositeDB, error) {
+	r, _, err := geosites.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	return &geositeDB{reader: r}, nil
 }
 
-func (g *geosite) Close() error {
-	if g.geositeReader == nil {
+func (g *geositeDB) Close() error {
+	if g == nil || g.reader == nil {
 		return nil
 	}
-	if closer, ok := g.geositeReader.Upstream().(io.Closer); ok {
-		return closer.Close()
-	}
-	return nil
+	return g.reader.Close()
 }
 
-func (g *geosite) Rules(code string) ([]option.HeadlessRule, error) {
-	sourceSet, err := g.geositeReader.Read(code)
+func (g *geositeDB) Rules(code string) ([]option.HeadlessRule, error) {
+	sourceSet, err := g.reader.Read(code)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read geosite code %s :%w", code, err)
+		return nil, fmt.Errorf("failed to read geosite code %s: %w", code, err)
 	}
-
-	var headlessRule option.DefaultHeadlessRule
-
-	defaultRule := geosites.Compile(sourceSet)
-
-	headlessRule.Domain = defaultRule.Domain
-	headlessRule.DomainSuffix = defaultRule.DomainSuffix
-	headlessRule.DomainKeyword = defaultRule.DomainKeyword
-	headlessRule.DomainRegex = defaultRule.DomainRegex
-
 	return []option.HeadlessRule{
 		{
 			Type:           C.RuleTypeDefault,
-			DefaultOptions: headlessRule,
+			DefaultOptions: geosites.Compile(sourceSet),
 		},
 	}, nil
-}
-
-func init() {
-	nekoutils.GetGeoSiteHeadlessRules = func(name string) ([]option.HeadlessRule, error) {
-		g := new(geosite)
-		if err := g.Open(filepath.Join(externalAssetsPath, "geosite.db")); err != nil {
-			return nil, err
-		}
-		defer g.Close()
-		return g.Rules(name)
-	}
 }

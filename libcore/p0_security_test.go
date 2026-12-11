@@ -14,7 +14,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/netip"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -22,6 +21,7 @@ import (
 	"time"
 
 	mDNS "github.com/miekg/dns"
+	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/option"
 	"github.com/ulikunitz/xz"
 )
@@ -183,12 +183,13 @@ func TestFindProcessInfoRejectsInvalidUidAndReadWifiNoPanic(t *testing.T) {
 	useProcfs = false
 
 	w := &boxPlatformInterfaceWrapper{}
-	info, err := w.FindProcessInfo(
-		context.Background(),
-		"tcp",
-		netip.MustParseAddrPort("127.0.0.1:12345"),
-		netip.MustParseAddrPort("1.1.1.1:443"),
-	)
+	info, err := w.FindConnectionOwner(&adapter.FindConnectionOwnerRequest{
+		IpProtocol:         6, // TCP
+		SourceAddress:      "127.0.0.1",
+		SourcePort:         12345,
+		DestinationAddress: "1.1.1.1",
+		DestinationPort:    443,
+	})
 	if err == nil || info != nil {
 		t.Fatalf("expected error for INVALID_UID (-1), got info=%v err=%v", info, err)
 	}
@@ -196,7 +197,7 @@ func TestFindProcessInfoRejectsInvalidUidAndReadWifiNoPanic(t *testing.T) {
 		t.Fatalf("PackageNameByUid should not be called for INVALID_UID (-1)")
 	}
 
-	ws := w.ReadWIFIState()
+	ws := w.ReadWIFIState(context.Background())
 	if ws.SSID != "" || ws.BSSID != "" {
 		t.Fatalf("expected empty WIFIState on malformed string, got %+v", ws)
 	}
@@ -267,9 +268,81 @@ func TestCustomCACertsPrivateStore(t *testing.T) {
 	if customRootCAsPool() == nil {
 		t.Fatalf("expected non-nil customRootCAsPool")
 	}
-	// SystemCertificates must return nil so sing-box preserves x509.SystemCertPool()
-	w := &boxPlatformInterfaceWrapper{}
-	if sys := w.SystemCertificates(); sys != nil {
-		t.Fatalf("expected SystemCertificates() == nil to preserve system root CAs, got %d certs", len(sys))
+}
+
+func TestSingBoxV114SchemaAndQueryStatsBatch(t *testing.T) {
+	// Validates the exact sing-box v1.14.9 config shape emitted by ConfigBuilder.kt
+	// (typed DNS servers, FakeIP server, default_domain_resolver, route sniff/resolve/predefined,
+	// WireGuard endpoint, and lock-free QueryStatsBatch).
+	cfg := `{
+		"log": {"level": "panic"},
+		"dns": {
+			"servers": [
+				{"type": "local", "tag": "dns-local"},
+				{"type": "https", "tag": "dns-direct", "server": "223.5.5.5", "path": "/dns-query", "detour": "direct"},
+				{"type": "https", "tag": "dns-remote", "server": "dns.google", "path": "/dns-query", "domain_resolver": "dns-direct"},
+				{"type": "fakeip", "tag": "dns-fake", "inet4_range": "198.18.0.0/15", "inet6_range": "fc00::/18"}
+			],
+			"rules": [
+				{"domain": ["example.com"], "server": "dns-direct"},
+				{"domain": ["ads.invalid"], "action": "predefined", "rcode": "NOERROR"},
+				{"inbound": ["tun-in"], "query_type": ["A"], "server": "dns-fake", "disable_cache": true}
+			],
+			"final": "dns-remote",
+			"strategy": "ipv4_only"
+		},
+		"inbounds": [
+			{"type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": 0}
+		],
+		"endpoints": [
+			{
+				"type": "wireguard",
+				"tag": "wg-test",
+				"address": ["10.0.0.2/32"],
+				"private_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+				"peers": [
+					{
+						"address": "127.0.0.1",
+						"port": 51820,
+						"public_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+						"allowed_ips": ["0.0.0.0/0", "::/0"],
+						"reserved": [1, 2, 3]
+					}
+				]
+			}
+		],
+		"outbounds": [
+			{"type": "direct", "tag": "proxy"},
+			{"type": "direct", "tag": "direct"},
+			{"type": "direct", "tag": "bypass"}
+		],
+		"route": {
+			"final": "proxy",
+			"default_domain_resolver": {"server": "dns-direct", "strategy": "prefer_ipv4"},
+			"rules": [
+				{"action": "sniff"},
+				{"port": [53], "action": "hijack-dns"},
+				{"protocol": ["dns"], "action": "hijack-dns"},
+				{"action": "resolve", "strategy": "ipv4_only"}
+			]
+		}
+	}`
+
+	inst, err := NewSingBoxInstance(cfg, nil)
+	if err != nil {
+		t.Fatalf("NewSingBoxInstance failed on v1.14.9 schema: %v", err)
 	}
+	defer inst.Close()
+
+	if inst.pauseManager == nil {
+		t.Fatalf("expected non-nil pauseManager on BoxInstance")
+	}
+
+	inst.SetV2rayStats("proxy\nbypass")
+	if got := inst.QueryStatsBatch("proxy\nbypass"); got != "" {
+		t.Fatalf("expected empty batch delta at idle, got %q", got)
+	}
+	// Exercise Sleep/Wake without panic
+	inst.Sleep()
+	inst.Wake()
 }

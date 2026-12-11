@@ -111,6 +111,8 @@ public class SingBoxOptions {
 
         public List<Inbound> inbounds;
 
+        public List<SingBoxOption> endpoints;
+
         public List<SingBoxOption> outbounds;
 
         public RouteOptions route;
@@ -329,7 +331,21 @@ public class SingBoxOptions {
 
     public static class DNSServerOptions extends SingBoxOption {
 
+        public String type;
+
         public String tag;
+
+        public String server;
+
+        public Integer server_port;
+
+        public String path;
+
+        public Object domain_resolver;
+
+        public String inet4_range;
+
+        public String inet6_range;
 
         public String address;
 
@@ -1063,6 +1079,8 @@ public class SingBoxOptions {
 
         public Integer default_mark;
 
+        public Object default_domain_resolver;
+
     }
 
 
@@ -1240,6 +1258,10 @@ public class SingBoxOptions {
         public String clash_mode;
 
         public Boolean invert;
+
+        public String action;
+
+        public String rcode;
 
         public String server;
 
@@ -2304,6 +2326,9 @@ public class SingBoxOptions {
         public Integer mtu;
 
         // Generate note: Listable
+        public List<String> address;
+
+        // Generate note: Listable
         public List<String> inet4_address;
 
         // Generate note: Listable
@@ -2802,6 +2827,9 @@ public class SingBoxOptions {
         public String interface_name;
 
         public Integer mtu;
+
+        // Generate note: Listable
+        public List<String> address;
 
         // Generate note: Listable
         public List<String> inet4_address;
@@ -4454,6 +4482,8 @@ public class SingBoxOptions {
 
         public String action;
 
+        public String strategy;
+
         public String outbound;
 
     }
@@ -4528,11 +4558,55 @@ public class SingBoxOptions {
 
         public Boolean invert;
 
+        public String action;
+
+        public String rcode;
+
         public String server;
 
         public Boolean disable_cache;
 
         public Integer rewrite_ttl;
+
+    }
+
+    public static class Endpoint_WireGuardPeer extends SingBoxOption {
+
+        public String address;
+
+        public Integer port;
+
+        public String public_key;
+
+        public String pre_shared_key;
+
+        public List<String> allowed_ips;
+
+        public Integer persistent_keepalive_interval;
+
+        public List<Integer> reserved;
+
+    }
+
+    public static class Endpoint_WireGuardOptions extends SingBoxOption {
+
+        public String type;
+
+        public String tag;
+
+        public Boolean system;
+
+        public String name;
+
+        public Integer mtu;
+
+        public List<String> address;
+
+        public String private_key;
+
+        public Integer listen_port;
+
+        public List<Endpoint_WireGuardPeer> peers;
 
     }
 

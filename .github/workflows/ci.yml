@@ -17,7 +17,7 @@ jobs:
       - name: Install Golang
         uses: actions/setup-go@v5
         with:
-          go-version: ^1.25
+          go-version: ^1.26
       - name: Ensure NDK r28
         run: |
           if [ ! -f "${ANDROID_HOME}/ndk/28.2.13676358/source.properties" ]; then
@@ -27,8 +27,8 @@ jobs:
         run: |
           bash buildScript/lib/core/get_source.sh
           cd libcore
-          CGO_ENABLED=1 go vet -tags='with_conntrack,with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api' ./...
-          CGO_ENABLED=1 go test -race -tags='with_conntrack,with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api' .
+          CGO_ENABLED=1 go vet -tags='with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api' ./...
+          CGO_ENABLED=1 go test -race -tags='with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api' .
       - name: Golang & LibCore Status
         run: |
           find buildScript libcore/*.sh | xargs cat | sha1sum > golang_status

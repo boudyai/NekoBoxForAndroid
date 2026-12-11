@@ -33,7 +33,7 @@ jobs:
         if: steps.cache.outputs.cache-hit != 'true'
         uses: actions/setup-go@v5
         with:
-          go-version: ^1.25
+          go-version: ^1.26
       - name: Ensure NDK r28
         if: steps.cache.outputs.cache-hit != 'true'
         run: |

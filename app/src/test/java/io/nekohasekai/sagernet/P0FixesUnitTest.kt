@@ -4,6 +4,10 @@ import io.nekohasekai.sagernet.bg.SubscriptionUpdater
 import io.nekohasekai.sagernet.database.ProxyEntity
 import io.nekohasekai.sagernet.database.preference.KeyValuePair
 import io.nekohasekai.sagernet.fmt.TypeMap
+import io.nekohasekai.sagernet.fmt.parseSingBoxDnsServer
+import io.nekohasekai.sagernet.fmt.wireguard.WireGuardBean
+import io.nekohasekai.sagernet.fmt.wireguard.buildSingBoxEndpointWireguardBean
+import io.nekohasekai.sagernet.fmt.wireguard.parseReservedBytes
 import io.nekohasekai.sagernet.group.RawUpdater
 import moe.matsuri.nb4a.SingBoxOptions
 import moe.matsuri.nb4a.checkEmpty
@@ -150,5 +154,63 @@ class P0FixesUnitTest {
                 listOf((now - 3000L) to 60L, now to 60L)
             )
         )
+    }
+
+    @Test
+    fun parseSingBoxDnsServerProducesTypedV114Schema() {
+        val doh = parseSingBoxDnsServer(
+            raw = "https://dns.google/dns-query",
+            tag = "dns-remote",
+            domainResolver = "dns-direct"
+        )
+        assertEquals("https", doh.type)
+        assertEquals("dns.google", doh.server)
+        assertEquals("/dns-query", doh.path)
+        assertEquals("dns-direct", doh.domain_resolver)
+
+        val dohIp = parseSingBoxDnsServer(
+            raw = "https://223.5.5.5/dns-query",
+            tag = "dns-direct",
+            detour = "direct",
+            domainResolver = "dns-local"
+        )
+        assertEquals("https", dohIp.type)
+        assertEquals("223.5.5.5", dohIp.server)
+        assertEquals("direct", dohIp.detour)
+        assertEquals(null, dohIp.domain_resolver) // IP server needs no domain_resolver
+
+        val udp = parseSingBoxDnsServer("8.8.8.8:5353", tag = "dns-direct")
+        assertEquals("udp", udp.type)
+        assertEquals("8.8.8.8", udp.server)
+        assertEquals(5353, udp.server_port)
+
+        val local = parseSingBoxDnsServer("local", tag = "dns-local", detour = "direct")
+        assertEquals("local", local.type)
+        assertEquals(null, local.detour)
+    }
+
+    @Test
+    fun wireGuardEndpointProducesV114PeersAndReservedBytes() {
+        assertEquals(listOf(1, 2, 3), parseReservedBytes("1, 2, 3"))
+        assertEquals(listOf(1, 2, 3), parseReservedBytes("[1,2,3]"))
+        assertEquals(listOf(1, 2, 3), parseReservedBytes("AQID"))
+
+        val bean = WireGuardBean().apply {
+            serverAddress = "1.2.3.4"
+            serverPort = 51820
+            localAddress = "10.0.0.2/32\nfd00::2/128"
+            privateKey = "priv"
+            peerPublicKey = "pub"
+            reserved = "1,2,3"
+            mtu = 1408
+        }
+        val ep = buildSingBoxEndpointWireguardBean(bean)
+        assertEquals("wireguard", ep.type)
+        assertEquals(listOf("10.0.0.2/32", "fd00::2/128"), ep.address)
+        assertEquals(1, ep.peers.size)
+        assertEquals("1.2.3.4", ep.peers[0].address)
+        assertEquals(51820, ep.peers[0].port)
+        assertEquals(listOf("0.0.0.0/0", "::/0"), ep.peers[0].allowed_ips)
+        assertEquals(listOf(1, 2, 3), ep.peers[0].reserved)
     }
 }

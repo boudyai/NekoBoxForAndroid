@@ -5,33 +5,28 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"libcore/boxapi"
 	"libcore/device"
 	"log"
+	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 
 	"github.com/matsuridayo/libneko/protect_server"
 	"github.com/matsuridayo/libneko/speedtest"
-	"github.com/sagernet/sing-box/adapter"
-	"github.com/sagernet/sing-box/boxapi"
-	"github.com/sagernet/sing-box/experimental/libbox/platform"
-	"github.com/sagernet/sing-box/protocol/group"
-
 	box "github.com/sagernet/sing-box"
-	"github.com/sagernet/sing-box/common/conntrack"
-	"github.com/sagernet/sing-box/common/dialer"
+	"github.com/sagernet/sing-box/adapter"
+	"github.com/sagernet/sing-box/common/urltest"
 	"github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/option"
+	"github.com/sagernet/sing-box/protocol/group"
 	"github.com/sagernet/sing/service"
 	"github.com/sagernet/sing/service/pause"
 )
-
-func init() {
-	dialer.DoNotSelectInterface = true
-}
 
 var (
 	mainInstanceMu sync.Mutex
@@ -71,10 +66,14 @@ func VersionBox() string {
 
 func ResetAllConnections(system bool) {
 	if system {
-		conntrack.Close()
+		if inst := getMainInstance(); inst != nil && inst.Box != nil {
+			inst.Box.Network().ResetNetwork(context.Background())
+		}
 		log.Println("Reset system connections done")
 	} else {
-		log.Println("TODO: Reset user connections")
+		if inst := getMainInstance(); inst != nil && inst.Box != nil {
+			inst.Box.CloseIdleConnections()
+		}
 	}
 }
 
@@ -90,17 +89,89 @@ type BoxInstance struct {
 	pauseManager pause.Manager
 }
 
+// materializeLegacyGeoRuleSets resolves legacy "geoip:<code>" and "geosite:<code>"
+// local rule-set entries into vanilla sing-box inline rule-sets using geoip.db / geosite.db,
+// opening each database at most once per instance creation.
+func materializeLegacyGeoRuleSets(options *option.Options) error {
+	if options.Route == nil || len(options.Route.RuleSet) == 0 {
+		return nil
+	}
+	var (
+		geoipDB   *geoipCache
+		geositeR  *geositeDB
+		geoipErr  error
+		geositeEr error
+	)
+	defer func() {
+		if geositeR != nil {
+			_ = geositeR.Close()
+		}
+	}()
+
+	for i := range options.Route.RuleSet {
+		rs := &options.Route.RuleSet[i]
+		if rs.Type != constant.RuleSetTypeLocal {
+			continue
+		}
+		path := rs.LocalOptions.Path
+		switch {
+		case strings.HasPrefix(path, "geoip:"):
+			code := strings.TrimPrefix(path, "geoip:")
+			if geoipDB == nil && geoipErr == nil {
+				geoipDB, geoipErr = loadGeoIPCache(filepath.Join(externalAssetsPath, "geoip.db"))
+			}
+			if geoipErr != nil {
+				return fmt.Errorf("load geoip.db for %s: %w", path, geoipErr)
+			}
+			rules, err := geoipDB.Rules(code)
+			if err != nil {
+				return err
+			}
+			rs.Type = constant.RuleSetTypeInline
+			rs.Format = ""
+			rs.LocalOptions = option.LocalRuleSet{}
+			rs.InlineOptions = option.PlainRuleSet{Rules: rules}
+
+		case strings.HasPrefix(path, "geosite:"):
+			code := strings.TrimPrefix(path, "geosite:")
+			if geositeR == nil && geositeEr == nil {
+				geositeR, geositeEr = openGeoSiteDB(filepath.Join(externalAssetsPath, "geosite.db"))
+			}
+			if geositeEr != nil {
+				return fmt.Errorf("load geosite.db for %s: %w", path, geositeEr)
+			}
+			rules, err := geositeR.Rules(code)
+			if err != nil {
+				return err
+			}
+			rs.Type = constant.RuleSetTypeInline
+			rs.Format = ""
+			rs.LocalOptions = option.LocalRuleSet{}
+			rs.InlineOptions = option.PlainRuleSet{Rules: rules}
+		}
+	}
+	return nil
+}
+
 func NewSingBoxInstance(config string, localTransport LocalDNSTransport) (b *BoxInstance, err error) {
 	defer device.DeferPanicToError("NewSingBoxInstance", func(err_ error) { err = err_ })
 
 	// create box context
 	ctx, cancel := context.WithCancel(context.Background())
 	ctx = box.Context(ctx,
-		nekoboxAndroidInboundRegistry(), nekoboxAndroidOutboundRegistry(), nekoboxAndroidEndpointRegistry(),
-		nekoboxAndroidDNSTransportRegistry(localTransport), nekoboxAndroidServiceRegistry(),
+		nekoboxAndroidInboundRegistry(),
+		nekoboxAndroidOutboundRegistry(),
+		nekoboxAndroidEndpointRegistry(),
+		nekoboxAndroidDNSTransportRegistry(localTransport),
+		nekoboxAndroidServiceRegistry(),
+		nekoboxAndroidCertificateProviderRegistry(),
 	)
 	ctx = service.ContextWithDefaultRegistry(ctx)
-	service.MustRegister[platform.Interface](ctx, boxPlatformInterfaceInstance)
+	ctx = pause.WithDefaultManager(ctx)
+	service.MustRegister[adapter.PlatformInterface](ctx, boxPlatformInterfaceInstance)
+
+	historyStorage := urltest.NewHistoryStorage()
+	ctx = service.ContextWithPtr(ctx, historyStorage)
 
 	// parse options
 	var options option.Options
@@ -108,6 +179,11 @@ func NewSingBoxInstance(config string, localTransport LocalDNSTransport) (b *Box
 	if err != nil {
 		cancel()
 		return nil, fmt.Errorf("decode config: %v", err)
+	}
+
+	if err = materializeLegacyGeoRuleSets(&options); err != nil {
+		cancel()
+		return nil, fmt.Errorf("materialize geo rule-sets: %v", err)
 	}
 
 	// Append optional private ca.pem certificates on top of system CAs without replacing systemPool
@@ -143,6 +219,7 @@ func NewSingBoxInstance(config string, localTransport LocalDNSTransport) (b *Box
 	if proxy, ok := b.Outbound().Outbound("proxy"); ok {
 		if selector, ok := proxy.(*group.Selector); ok {
 			b.selector = selector
+			watchSelectorChanges(ctx, historyStorage, selector)
 		}
 	}
 
@@ -200,7 +277,9 @@ func (b *BoxInstance) Sleep() {
 	if b.pauseManager != nil {
 		b.pauseManager.DevicePause()
 	}
-	// _ = b.Box.Router().ResetNetwork()
+	if b.Box != nil {
+		b.Box.CloseIdleConnections()
+	}
 }
 
 func (b *BoxInstance) Wake() {
@@ -236,7 +315,42 @@ func (b *BoxInstance) QueryStats(tag, direct string) int64 {
 	if v2api == nil {
 		return 0
 	}
-	return v2api.QueryStats(fmt.Sprintf("outbound>>>%s>>>traffic>>>%s", tag, direct))
+	return v2api.QueryOutboundStats(tag, direct)
+}
+
+// QueryStatsBatch reads and resets uplink/downlink counters for all newline-separated
+// outbound tags in a single JNI crossing, returning "tag\ttx\trx\n" lines for tags with non-zero deltas.
+func (b *BoxInstance) QueryStatsBatch(tags string) string {
+	v2api := b.v2api.Load()
+	if v2api == nil || tags == "" {
+		return ""
+	}
+	var sb strings.Builder
+	start := 0
+	for start <= len(tags) {
+		end := strings.IndexByte(tags[start:], '\n')
+		var tag string
+		if end < 0 {
+			tag = tags[start:]
+			start = len(tags) + 1
+		} else {
+			tag = tags[start : start+end]
+			start += end + 1
+		}
+		if tag == "" {
+			continue
+		}
+		tx, rx := v2api.QueryOutboundPair(tag)
+		if tx != 0 || rx != 0 {
+			sb.WriteString(tag)
+			sb.WriteByte('\t')
+			sb.WriteString(strconv.FormatInt(tx, 10))
+			sb.WriteByte('\t')
+			sb.WriteString(strconv.FormatInt(rx, 10))
+			sb.WriteByte('\n')
+		}
+	}
+	return sb.String()
 }
 
 func (b *BoxInstance) SelectOutbound(tag string) bool {
@@ -249,14 +363,12 @@ func (b *BoxInstance) SelectOutbound(tag string) bool {
 func UrlTest(i *BoxInstance, link string, timeout int32) (latency int32, err error) {
 	defer device.DeferPanicToError("box.UrlTest", func(err_ error) { err = err_ })
 	var connectionTracker adapter.ConnectionTracker
-	// test i
 	if i != nil {
 		if v2api := i.v2api.Load(); v2api != nil {
 			connectionTracker = v2api.StatsService()
 		}
 		return speedtest.UrlTest(boxapi.CreateProxyHttpClient(i.Box, connectionTracker), link, timeout, speedtest.UrlTestStandard_RTT)
 	}
-	// snapshot mainInstance under lock to avoid TOCTOU race with Close()
 	inst := getMainInstance()
 	if inst == nil {
 		return speedtest.UrlTest(boxapi.CreateProxyHttpClient(nil, nil), link, timeout, speedtest.UrlTestStandard_RTT)
