@@ -5,8 +5,12 @@ import io.nekohasekai.sagernet.bg.BaseService
 import io.nekohasekai.sagernet.bg.ServiceNotification
 import io.nekohasekai.sagernet.database.ProxyEntity
 import io.nekohasekai.sagernet.ktx.Logs
-import io.nekohasekai.sagernet.ktx.runOnDefaultDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import moe.matsuri.nb4a.utils.JavaUtil
 
 class ProxyInstance(profile: ProxyEntity, var service: BaseService.Interface? = null) :
@@ -18,7 +22,9 @@ class ProxyInstance(profile: ProxyEntity, var service: BaseService.Interface? = 
     var displayProfileName = ServiceNotification.genTitle(profile)
 
     // for TrafficLooper
+    @Volatile
     var looper: TrafficLooper? = null
+    private var looperScope: CoroutineScope? = null
 
     override fun buildConfig() {
         super.buildConfig()
@@ -49,17 +55,47 @@ class ProxyInstance(profile: ProxyEntity, var service: BaseService.Interface? = 
     override fun launch() {
         box.setAsMain()
         super.launch() // start box
-        runOnDefaultDispatcher {
-            looper = service?.let { TrafficLooper(it.data, this) }
-            looper?.start()
+        service?.let { svc ->
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            looperScope = scope
+            val l = TrafficLooper(svc.data, scope)
+            looper = l
+            l.start()
+        }
+    }
+
+    suspend fun closeAsync() {
+        // Stop and join TrafficLooper BEFORE closing Go box to prevent use-after-close
+        val l = looper
+        looper = null
+        val scope = looperScope
+        looperScope = null
+        try {
+            l?.stop()
+        } finally {
+            scope?.cancel()
+        }
+        withContext(Dispatchers.IO) {
+            super.close()
         }
     }
 
     override fun close() {
-        super.close()
-        runBlocking {
-            looper?.stop()
-            looper = null
+        val l = looper
+        looper = null
+        val scope = looperScope
+        looperScope = null
+        if (l != null) {
+            runBlocking(Dispatchers.IO) {
+                try {
+                    l.stop()
+                } finally {
+                    scope?.cancel()
+                }
+            }
+        } else {
+            scope?.cancel()
         }
+        super.close()
     }
 }

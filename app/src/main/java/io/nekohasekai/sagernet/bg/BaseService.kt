@@ -25,6 +25,7 @@ import libcore.Libcore
 import moe.matsuri.nb4a.Protocols
 import moe.matsuri.nb4a.utils.Util
 import java.net.UnknownHostException
+import java.util.concurrent.ConcurrentHashMap
 
 class BaseService {
 
@@ -93,11 +94,14 @@ class BaseService {
         AutoCloseable {
         private val callbacks = object : RemoteCallbackList<ISagerNetServiceCallback>() {
             override fun onCallbackDied(callback: ISagerNetServiceCallback?, cookie: Any?) {
+                if (callback != null) {
+                    callbackIdMap.remove(callback.asBinder())
+                }
                 super.onCallbackDied(callback, cookie)
             }
         }
 
-        val callbackIdMap = mutableMapOf<ISagerNetServiceCallback, Int>()
+        val callbackIdMap = ConcurrentHashMap<IBinder, Int>()
 
         override val coroutineContext = Dispatchers.Main.immediate + Job()
 
@@ -109,10 +113,10 @@ class BaseService {
                 Runtime.getRuntime().exit(0)
                 return
             }
-            if (!callbackIdMap.contains(cb)) {
+            val key = cb.asBinder()
+            if (callbackIdMap.put(key, id) == null) {
                 callbacks.register(cb)
             }
-            callbackIdMap[cb] = id
         }
 
         private val broadcastMutex = Mutex()
@@ -135,7 +139,7 @@ class BaseService {
         }
 
         override fun unregisterCallback(cb: ISagerNetServiceCallback) {
-            callbackIdMap.remove(cb)
+            callbackIdMap.remove(cb.asBinder())
             callbacks.unregister(cb)
         }
 
@@ -163,6 +167,7 @@ class BaseService {
         }
 
         override fun close() {
+            callbackIdMap.clear()
             callbacks.kill()
             cancel()
             data = null
@@ -180,6 +185,7 @@ class BaseService {
         fun reload() {
             if (DataStore.selectedProxy == 0L) {
                 stopRunner(false, (this as Context).getString(R.string.profile_empty))
+                return
             }
             if (canReloadSelector()) {
                 val ent = SagerDatabase.proxyDao.getById(DataStore.selectedProxy)
@@ -221,14 +227,14 @@ class BaseService {
             else startService(Intent(this, javaClass))
         }
 
-        fun killProcesses() {
-            data.proxy?.close()
+        suspend fun killProcesses() {
+            data.proxy?.closeAsync()
             wakeLock?.apply {
-                release()
+                if (isHeld) release()
                 wakeLock = null
             }
-            runOnDefaultDispatcher {
-                DefaultNetworkListener.stop(this)
+            withContext(Dispatchers.IO) {
+                DefaultNetworkListener.stop(this@Interface)
             }
         }
 
@@ -250,7 +256,7 @@ class BaseService {
                     killProcesses()
                     val data = data
                     if (data.closeReceiverRegistered) {
-                        unregisterReceiver(data.receiver)
+                        runCatching { unregisterReceiver(data.receiver) }
                         data.closeReceiverRegistered = false
                     }
                     data.proxy = null
@@ -371,7 +377,7 @@ class BaseService {
             }
 
             data.changeState(State.Connecting)
-            runOnMainDispatcher {
+            data.connectingJob = runOnMainDispatcher {
                 try {
                     Executable.killAll()    // clean up old processes
                     preInit()
