@@ -1,6 +1,6 @@
 ---
 name: 'Bug Report'
-about: 'Please troubleshoot server-side issues and upgrade to the latest client before raising a question.'
+about: 'Please troubleshoot server-side issues and upgrade to the latest client before opening an issue.'
 title: 'BUG: '
 labels: ''
 assignees: ''
@@ -15,8 +15,8 @@ Actual behavior:
 
 ## How to reproduce
 
-Provide helpful screenshots, videos, text descriptions, subscription links, etc.
+Provide helpful screenshots, screen recordings, steps to reproduce, sanitized configs, etc.
 
-## log
+## Logs
 
-If you have logs, please upload them. Please see the detailed steps for exporting logs in the documentation.
+If you have logs, please attach them (with sensitive credentials/keys redacted).

@@ -1,101 +1,109 @@
 # NekoBox for Android
 
-[![API](https://img.shields.io/badge/API-21%2B-brightgreen.svg?style=flat)](https://android-arsenal.com/api?level=21)
-[![Releases](https://img.shields.io/github/v/release/MatsuriDayo/NekoBoxForAndroid)](https://github.com/MatsuriDayo/NekoBoxForAndroid/releases)
-[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-orange.svg)](https://www.gnu.org/licenses/gpl-3.0)
+[![API](https://img.shields.io/badge/API-24%2B-brightgreen.svg?style=flat)](https://developer.android.com/about/versions/nougat)
+[![Target SDK](https://img.shields.io/badge/Target%20SDK-36-blue.svg?style=flat)](https://developer.android.com/about/versions/16)
+[![Core](https://img.shields.io/badge/sing--box-v1.14.9-purple.svg?style=flat)](https://github.com/SagerNet/sing-box)
+[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-orange.svg)](LICENSE)
 
-sing-box / universal proxy toolchain for Android.
+Universal proxy toolchain for Android powered by upstream **`sing-box`**.
 
-一款使用 sing-box 的 Android 通用代理软件.
+> **Project Lineage & Archive Notice**
+>
+> This repository is a modernized continuation of the archived upstream project [MatsuriDayo/NekoBoxForAndroid](https://github.com/MatsuriDayo/NekoBoxForAndroid) (originally archived in 2025; see the [MatsuriDayo project archive announcement](https://matsuridayo.github.io/project-archive/)).
+>
+> **Security Warning:** The Google Play Store listing has been controlled by a third party since May 2024 and is **not** open source. Do not download it from Google Play.
 
-## 下载 / Downloads
+---
 
-[![GitHub All Releases](https://img.shields.io/github/downloads/Matsuridayo/NekoBoxForAndroid/total?label=downloads-total&logo=github&style=flat-square)](https://github.com/Matsuridayo/NekoBoxForAndroid/releases)
+## What Changed in This Fork
 
-[GitHub Releases 下载](https://github.com/Matsuridayo/NekoBoxForAndroid/releases)
+- **Vanilla upstream `sing-box v1.14.9` (zero-fork):** Replaced the archived `MatsuriDayo/sing-box` fork with upstream `github.com/sagernet/sing-box v1.14.9` on Go 1.27, migrating generated configs to the v1.14 schema (typed DNS servers, `default_domain_resolver`, rule actions `sniff`/`resolve`/`predefined`, `tun.address`, and WireGuard `endpoints[]`).
+- **>5× Battery Reduction (`40.52 mW → 7.59 mW` weighted daily):** Implemented Doze / screen-off polling pause with `box.sleep()` / `wake()`, lock-free batched Go stats (`QueryStatsBatch`), adaptive notification & UI backoff, lazy `Libcore` initialization in the UI process, `MIXED` TUN stack default, read-through `RoomPreferenceDataStore` cache + Room WAL, and Go GC memory tuning.
+- **Android 14–16 & 16 KB Page Size Ready:** Updated to AGP 8.10.1 / Gradle 8.11.1 / `compileSdk = targetSdk = 36` / `minSdk = 24`, Android 14–16 foreground service compliance, and NDK r28 16 KB ELF page alignment (`-Wl,-z,max-page-size=16384`).
+- **Hardening & Stability:** Fixed Zip Slip / path traversal in asset extraction, SnakeYAML `SafeConstructor` & decompression bounds, fail-closed `strictSocks5`, IPv6 leak blocking when disabled, `VpnService.protect(fd)` checks, and concurrency/lifecycle bugs.
 
-**Google Play 版本自 2024 年 5 月起已被第三方控制，为非开源版本，请不要下载。**
+---
 
-**The Google Play version has been controlled by a third party since May 2024 and is a non-open
-source version. Please do not download it.**
+## Documentation & Roadmap
 
-## 更新日志 & Telegram 发布频道 / Changelog & Telegram Channel
+- **[Improvements Backlog (`docs/IMPROVEMENTS_BACKLOG.md`)](docs/IMPROVEMENTS_BACKLOG.md)** — Full prioritized backlog of remaining audit findings (UI/UX fixes, performance, 2025–2026 protocols & `sing-box v1.14` features, architecture modernization, Android 17 prep, and deliberately deferred items).
+- **[Core v1.14 & Battery Benchmark Spec (`docs/core-v1.14-and-battery-benchmark.md`)](docs/core-v1.14-and-battery-benchmark.md)** — Architecture contract and 3-layer battery benchmark methodology (Go microbenchmarks, JVM service power model, and optional Android device/emulator harness).
 
-https://t.me/Matsuridayo
+---
 
-## 项目主页 & 文档 / Homepage & Documents
+## Supported Proxy Protocols
 
-https://matsuridayo.github.io
+- SOCKS (4 / 4a / 5)
+- HTTP(S)
+- SSH
+- Shadowsocks
+- VMess
+- Trojan
+- VLESS (including REALITY)
+- AnyTLS
+- ShadowTLS
+- TUIC
+- Hysteria 1 / 2
+- WireGuard
+- Trojan-Go (`trojan-go-plugin`)
+- NaïveProxy (`naive-plugin`)
+- Mieru (`mieru-plugin`)
 
-## 支持的代理协议 / Supported Proxy Protocols
+External plugins from the original ecosystem are documented on the archived [MatsuriDayo plugin page](https://matsuridayo.github.io/nb4a-plugin/).
 
-* SOCKS (4/4a/5)
-* HTTP(S)
-* SSH
-* Shadowsocks
-* VMess
-* Trojan
-* VLESS
-* AnyTLS
-* ShadowTLS
-* TUIC
-* Hysteria 1/2
-* WireGuard
-* Trojan-Go (trojan-go-plugin)
-* NaïveProxy (naive-plugin)
-* Mieru (mieru-plugin)
+## Supported Subscription Formats
 
-请到[这里](https://matsuridayo.github.io/nb4a-plugin/)下载插件以获得完整的代理支持.
+- Common proxy subscription formats (Shadowsocks, Clash / ClashMeta / Mihomo, v2rayN, SIP008, URI lists)
+- `sing-box` outbound JSON
 
-Please visit [here](https://matsuridayo.github.io/nb4a-plugin/) to download plugins for full proxy
-supports.
+> Note: Subscription imports parse outbound nodes only; embedded routing rules in subscription payloads are ignored.
 
-## 支持的订阅格式 / Supported Subscription Format
+---
 
-* 一些广泛使用的格式 (如 Shadowsocks, ClashMeta 和 v2rayN)
-* sing-box 出站
+## Building & Verification
 
-仅支持解析出站，即节点。分流规则等信息会被忽略。
+### Requirements
 
-* Some widely used formats (like Shadowsocks, ClashMeta and v2rayN)
-* sing-box outbound
+- **JDK 21**
+- **Android SDK** (API 36, NDK `28.2.13676358`)
+- **Go 1.27+** and `gomobile` (for rebuilding `libcore`)
 
-Only resolving outbound, i.e. nodes, is supported. Information such as diversion rules are ignored.
+### Build `libcore`
 
-## 捐助 / Donate
+```bash
+./buildScript/lib/core.sh
+```
 
-<details>
+### Build & Test Android App
 
-如果这个项目对您有帮助, 可以通过捐赠的方式帮助我们维持这个项目.
+```bash
+# Run JVM unit tests
+./gradlew :app:testOssDebugUnitTest
 
-捐赠满等额 50 USD 可以在「[捐赠榜](https://mtrdnt.pages.dev/donation_list)」显示头像, 如果您未被添加到这里,
-欢迎联系我们补充.
+# Build debug APK
+./gradlew :app:assembleOssDebug
 
-Donations of 50 USD or more can display your avatar on
-the [Donation List](https://mtrdnt.pages.dev/donation_list). If you are not added here, please
-contact us to add it.
+# Run Go core tests
+cd libcore && go test -tags='with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api' -count=1 ./...
+```
 
-USDT TRC20
+### Run Battery Benchmark
 
-`TRhnA7SXE5Sap5gSG3ijxRmdYFiD4KRhPs`
+```bash
+python3 scripts/battery_bench.py --mode host
+```
 
-XMR
-
-`49bwESYQjoRL3xmvTcjZKHEKaiGywjLYVQJMUv79bXonGiyDCs8AzE3KiGW2ytTybBCpWJUvov8SjZZEGg66a4e59GXa6k5`
-
-</details>
+---
 
 ## Credits
 
-Core:
+- **Original Project:** [MatsuriDayo/NekoBoxForAndroid](https://github.com/MatsuriDayo/NekoBoxForAndroid) (archived)
+- **Core:** [SagerNet/sing-box](https://github.com/SagerNet/sing-box)
+- **Android GUI Heritage:**
+  - [SagerNet/SagerNet](https://github.com/SagerNet/SagerNet)
+  - [shadowsocks/shadowsocks-android](https://github.com/shadowsocks/shadowsocks-android)
+- **Web Dashboard:** [MetaCubeX/Yacd-meta](https://github.com/MetaCubeX/Yacd-meta)
 
-- [SagerNet/sing-box](https://github.com/SagerNet/sing-box)
+## License
 
-Android GUI:
-
-- [shadowsocks/shadowsocks-android](https://github.com/shadowsocks/shadowsocks-android)
-- [SagerNet/SagerNet](https://github.com/SagerNet/SagerNet)
-
-Web Dashboard:
-
-- [Yacd-meta](https://github.com/MetaCubeX/Yacd-meta)
+Licensed under the [GNU General Public License v3.0](LICENSE).
