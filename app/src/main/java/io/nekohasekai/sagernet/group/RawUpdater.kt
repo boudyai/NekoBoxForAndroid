@@ -59,8 +59,12 @@ object RawUpdater : GroupUpdater() {
         } else {
 
             val response = Libcore.newHttpClient().apply {
-                trySocks5(DataStore.mixedPort)
-                tryH3Direct()
+                if (subscription.updateWhenConnectedOnly) {
+                    strictSocks5(DataStore.mixedPort)
+                } else {
+                    trySocks5(DataStore.mixedPort)
+                    tryH3Direct()
+                }
                 when (DataStore.appTLSVersion) {
                     "1.3" -> restrictedTLS()
                 }

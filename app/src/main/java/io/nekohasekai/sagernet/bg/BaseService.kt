@@ -257,6 +257,8 @@ class BaseService {
                 }
 
                 // change the state
+                data.notification?.destroy()
+                data.notification = null
                 data.changeState(State.Stopped, msg)
                 // stop the service if nothing has bound to it
                 if (restart) startRunner() else {
@@ -313,12 +315,25 @@ class BaseService {
             DataStore.baseService = this
 
             val data = data
-            if (data.state != State.Stopped) return Service.START_NOT_STICKY
+            if (data.state != State.Stopped) {
+                if (data.notification == null) {
+                    runCatching { data.notification = createNotification("") }
+                }
+                return Service.START_NOT_STICKY
+            }
             val profile = SagerDatabase.proxyDao.getById(DataStore.selectedProxy)
             this as Context
             if (profile == null) { // gracefully shutdown: https://stackoverflow.com/q/47337857/2245107
-                data.notification = createNotification("")
+                runCatching { data.notification = createNotification("") }
                 stopRunner(false, getString(R.string.profile_empty))
+                return Service.START_NOT_STICKY
+            }
+
+            try {
+                data.notification = createNotification(ServiceNotification.genTitle(profile))
+            } catch (e: Exception) {
+                Logs.w(e)
+                stopRunner(false, "${getString(R.string.service_failed)}: ${e.readableMessage}")
                 return Service.START_NOT_STICKY
             }
 
@@ -358,8 +373,6 @@ class BaseService {
             data.changeState(State.Connecting)
             runOnMainDispatcher {
                 try {
-                    data.notification = createNotification(ServiceNotification.genTitle(profile))
-
                     Executable.killAll()    // clean up old processes
                     preInit()
                     proxy.init()

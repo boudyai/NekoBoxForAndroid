@@ -70,12 +70,19 @@ class VpnService : BaseVpnService(),
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (DataStore.serviceMode == Key.MODE_VPN) {
             if (prepare(this) != null) {
-                startActivity(
-                    Intent(
-                        this, VpnRequestActivity::class.java
-                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                )
+                if (data.notification == null) {
+                    runCatching { data.notification = createNotification("") }
+                }
+                runCatching {
+                    startActivity(
+                        Intent(
+                            this, VpnRequestActivity::class.java
+                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                }
             } else return super<BaseService.Interface>.onStartCommand(intent, flags, startId)
+        } else if (data.notification == null) {
+            runCatching { data.notification = createNotification("") }
         }
         stopRunner()
         return Service.START_NOT_STICKY
@@ -99,10 +106,13 @@ class VpnService : BaseVpnService(),
 
         // address
         builder.addAddress(PRIVATE_VLAN4_CLIENT, 30)
-        if (ipv6Mode != IPv6Mode.DISABLE) {
-            builder.addAddress(PRIVATE_VLAN6_CLIENT, 126)
-        }
+        // Always attach a local IPv6 address + sinkhole route even when IPv6Mode.DISABLE
+        // so IPv6 traffic on dual-stack networks cannot leak outside the VPN tunnel.
+        builder.addAddress(PRIVATE_VLAN6_CLIENT, 126)
         builder.addDnsServer(PRIVATE_VLAN4_ROUTER)
+        if (ipv6Mode != IPv6Mode.DISABLE) {
+            builder.addDnsServer(PRIVATE_VLAN6_ROUTER)
+        }
 
         // route
         if (DataStore.bypassLan) {
@@ -113,14 +123,10 @@ class VpnService : BaseVpnService(),
             builder.addRoute(PRIVATE_VLAN4_ROUTER, 32)
             builder.addRoute(FAKEDNS_VLAN4_CLIENT, 15)
             // https://issuetracker.google.com/issues/149636790
-            if (ipv6Mode != IPv6Mode.DISABLE) {
-                builder.addRoute("2000::", 3)
-            }
+            builder.addRoute("2000::", 3)
         } else {
             builder.addRoute("0.0.0.0", 0)
-            if (ipv6Mode != IPv6Mode.DISABLE) {
-                builder.addRoute("::", 0)
-            }
+            builder.addRoute("::", 0)
         }
 
         updateUnderlyingNetwork(builder)
