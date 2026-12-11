@@ -274,6 +274,9 @@ var boxPlatformLogWriter sblog.PlatformWriter = &boxPlatformLogWriterWrapper{}
 func (w *boxPlatformLogWriterWrapper) DisableColors() bool { return true }
 
 func (w *boxPlatformLogWriterWrapper) WriteMessage(level uint8, message string) {
+	if neko_log.LogWriter == nil {
+		return
+	}
 	if !strings.HasSuffix(message, "\n") {
 		message += "\n"
 	}

@@ -41,20 +41,29 @@ func getMainInstance() *BoxInstance {
 }
 
 func VersionBox() string {
-	version := []string{
-		"sing-box: " + constant.Version,
-		runtime.Version() + "@" + runtime.GOOS + "/" + runtime.GOARCH,
-	}
-
+	sbVersion := constant.Version
 	var tags string
 	debugInfo, loaded := debug.ReadBuildInfo()
 	if loaded {
+		if sbVersion == "" || sbVersion == "unknown" {
+			for _, dep := range debugInfo.Deps {
+				if dep.Path == "github.com/sagernet/sing-box" && dep.Version != "" {
+					sbVersion = strings.TrimPrefix(dep.Version, "v")
+					break
+				}
+			}
+		}
 		for _, setting := range debugInfo.Settings {
 			switch setting.Key {
 			case "-tags":
 				tags = setting.Value
 			}
 		}
+	}
+
+	version := []string{
+		"sing-box: " + sbVersion,
+		runtime.Version() + "@" + runtime.GOOS + "/" + runtime.GOARCH,
 	}
 
 	if tags != "" {

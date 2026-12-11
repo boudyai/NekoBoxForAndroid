@@ -18,7 +18,7 @@ export PATH="$GOPATH/bin:$PATH"
 export GOBIND=gobind-matsuri
 # Enforce 16 KB ELF PT_LOAD alignment for Android 15-17 / Google Play compliance
 export CGO_LDFLAGS="${CGO_LDFLAGS:+$CGO_LDFLAGS }-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384"
-"$GOPATH"/bin/gomobile-matsuri bind -v -androidapi 24 -cache "$(realpath $BUILD)" -trimpath -ldflags='-s -w' -tags='with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api' . || exit 1
+"$GOPATH"/bin/gomobile-matsuri bind -v -androidapi 24 -cache "$(realpath $BUILD)" -trimpath -ldflags='-s -w -X github.com/sagernet/sing-box/constant.Version=1.14.9' -tags='with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api' . || exit 1
 rm -rf libcore-sources.jar
 
 # Verify 16 KB ELF LOAD alignment for all arm64-v8a / x86_64 shared libraries

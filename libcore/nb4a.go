@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"strings"
+	"sync/atomic"
+	"time"
 	_ "unsafe"
 
 	"log"
@@ -28,7 +30,17 @@ func NekoLogClear() {
 	neko_log.LogWriter.Truncate()
 }
 
+var lastForceGcUnix atomic.Int64
+
 func ForceGc() {
+	now := time.Now().Unix()
+	prev := lastForceGcUnix.Load()
+	if now-prev < 15 {
+		return
+	}
+	if !lastForceGcUnix.CompareAndSwap(prev, now) {
+		return
+	}
 	go debug.FreeOSMemory()
 }
 
@@ -38,6 +50,14 @@ func InitCore(process, cachePath, internalAssets, externalAssets string,
 ) {
 	defer device.DeferPanicToError("InitCore", func(err error) { log.Println(err) })
 	isBgProcess = strings.HasSuffix(process, ":bg")
+
+	// Bound Go heap and let Go 1.26/1.27 Green Tea GC run efficiently on mobile RAM budgets.
+	debug.SetGCPercent(100)
+	if isBgProcess {
+		debug.SetMemoryLimit(48 << 20)
+	} else {
+		debug.SetMemoryLimit(24 << 20)
+	}
 
 	neko_common.RunMode = neko_common.RunMode_NekoBoxForAndroid
 	intfNB4A = if1

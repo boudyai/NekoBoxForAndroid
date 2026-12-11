@@ -23,12 +23,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-GO_BUILD_TAGS = "with_conntrack,with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api"
+GO_BUILD_TAGS = "with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api"
 
 
 def detect_go_tags() -> str:
     build_sh = (REPO_ROOT / "libcore" / "build.sh").read_text(encoding="utf-8", errors="ignore")
-    m = re.search(r'BUILD_TAGS="([^"]+)"', build_sh)
+    m = re.search(r"-tags='([^']+)'", build_sh)
     if m:
         return m.group(1)
     return GO_BUILD_TAGS
