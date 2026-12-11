@@ -99,7 +99,7 @@ class MainActivity : ThemedActivity(),
         DataStore.configurationStore.registerChangeListener(this)
         GroupManager.userInterface = GroupInterfaceAdapter(this)
 
-        if (intent?.action == Intent.ACTION_VIEW) {
+        if (savedInstanceState == null && intent?.action == Intent.ACTION_VIEW) {
             onNewIntent(intent)
         }
 
@@ -137,6 +137,11 @@ class MainActivity : ThemedActivity(),
         super.onNewIntent(intent)
 
         val uri = intent.data ?: return
+        // Consume handled deep link so activity recreation does not re-trigger imports
+        setIntent(Intent(intent).apply {
+            action = null
+            data = null
+        })
 
         runOnDefaultDispatcher {
             if (uri.scheme == "sn" && uri.host == "subscription" || uri.scheme == "clash") {
@@ -154,47 +159,94 @@ class MainActivity : ThemedActivity(),
         return connection.service!!.urlTest()
     }
 
+    companion object {
+        private const val MAX_SUBSCRIPTION_ENCODED_QUERY_LENGTH = 64 * 1024
+
+        internal fun isAllowedSubscriptionUrl(rawUrl: String): Boolean {
+            val parsed = runCatching { Uri.parse(rawUrl.trim()) }.getOrNull() ?: return false
+            val scheme = parsed.scheme?.lowercase() ?: return false
+            if (scheme != "http" && scheme != "https") return false
+            return !parsed.host.isNullOrBlank()
+        }
+    }
+
     suspend fun importSubscription(uri: Uri) {
         val group: ProxyGroup
 
         val url = uri.getQueryParameter("url")
         if (!url.isNullOrBlank()) {
+            if (!isAllowedSubscriptionUrl(url)) {
+                onMainDispatcher {
+                    if (!isFinishing && !isDestroyed) {
+                        alert("Invalid subscription URL scheme: $url").show()
+                    }
+                }
+                return
+            }
             group = ProxyGroup(type = GroupType.SUBSCRIPTION)
             val subscription = SubscriptionBean()
             group.subscription = subscription
 
             // cleartext format
-            subscription.link = url
+            subscription.link = url.trim()
             group.name = uri.getQueryParameter("name")
         } else {
             val data = uri.encodedQuery.takeIf { !it.isNullOrBlank() } ?: return
+            if (data.length > MAX_SUBSCRIPTION_ENCODED_QUERY_LENGTH) {
+                onMainDispatcher {
+                    if (!isFinishing && !isDestroyed) {
+                        alert("Subscription payload too large").show()
+                    }
+                }
+                return
+            }
             try {
                 group = KryoConverters.deserialize(
-                    ProxyGroup().apply { export = true }, Util.zlibDecompress(Util.b64Decode(data))
+                    ProxyGroup().apply { export = true },
+                    Util.zlibDecompress(Util.b64Decode(data))
                 ).apply {
                     export = false
                 }
             } catch (e: Exception) {
                 onMainDispatcher {
-                    alert(e.readableMessage).show()
+                    if (!isFinishing && !isDestroyed) {
+                        alert(e.readableMessage).show()
+                    }
+                }
+                return
+            }
+            val subLink = group.subscription?.link
+            if (!subLink.isNullOrBlank() && !isAllowedSubscriptionUrl(subLink)) {
+                onMainDispatcher {
+                    if (!isFinishing && !isDestroyed) {
+                        alert("Invalid subscription URL scheme: $subLink").show()
+                    }
                 }
                 return
             }
         }
 
-        val name = group.name.takeIf { !it.isNullOrBlank() } ?: group.subscription?.link
+        val link = group.subscription?.link
+        val name = group.name.takeIf { !it.isNullOrBlank() } ?: link
         ?: group.subscription?.token
         if (name.isNullOrBlank()) return
 
         group.name = group.name.takeIf { !it.isNullOrBlank() }
             ?: ("Subscription #" + System.currentTimeMillis())
 
+        val displaySummary = if (!link.isNullOrBlank() && link != name) {
+            "$name\n$link"
+        } else {
+            name
+        }
+
         onMainDispatcher {
+            if (isFinishing || isDestroyed) return@onMainDispatcher
 
             displayFragmentWithId(R.id.nav_group)
 
             MaterialAlertDialogBuilder(this@MainActivity).setTitle(R.string.subscription_import)
-                .setMessage(getString(R.string.subscription_import_message, name))
+                .setMessage(getString(R.string.subscription_import_message, displaySummary))
                 .setPositiveButton(R.string.yes) { _, _ ->
                     runOnDefaultDispatcher {
                         finishImportSubscription(group)

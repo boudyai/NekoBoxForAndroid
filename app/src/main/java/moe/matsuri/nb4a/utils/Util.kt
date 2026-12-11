@@ -83,36 +83,56 @@ object Util {
         throw IllegalStateException("Cannot decode base64")
     }
 
+    const val DEFAULT_MAX_ZLIB_DECOMPRESS_BYTES = 4 * 1024 * 1024
+
     fun zlibCompress(input: ByteArray, level: Int): ByteArray {
-        // Compress the bytes
-        // 1 to 4 bytes/char for UTF-8
-        val output = ByteArray(input.size * 4)
-        val compressor = Deflater(level).apply {
-            setInput(input)
-            finish()
-        }
-        val compressedDataLength: Int = compressor.deflate(output)
-        compressor.end()
-        return output.copyOfRange(0, compressedDataLength)
-    }
-
-    fun zlibDecompress(input: ByteArray): ByteArray {
-        val inflater = Inflater()
-        val outputStream = ByteArrayOutputStream()
-
-        return outputStream.use {
+        val compressor = Deflater(level)
+        return try {
+            compressor.setInput(input)
+            compressor.finish()
+            val outputStream = ByteArrayOutputStream(maxOf(input.size, 64))
             val buffer = ByteArray(1024)
-
-            inflater.setInput(input)
-
-            var count = -1
-            while (count != 0) {
-                count = inflater.inflate(buffer)
+            while (!compressor.finished()) {
+                val count = compressor.deflate(buffer)
+                if (count == 0) break
                 outputStream.write(buffer, 0, count)
             }
-
-            inflater.end()
             outputStream.toByteArray()
+        } finally {
+            compressor.end()
+        }
+    }
+
+    fun zlibDecompress(
+        input: ByteArray,
+        maxOutputBytes: Int = DEFAULT_MAX_ZLIB_DECOMPRESS_BYTES,
+    ): ByteArray {
+        val inflater = Inflater()
+        return try {
+            ByteArrayOutputStream().use { outputStream ->
+                val buffer = ByteArray(1024)
+                inflater.setInput(input)
+                var totalBytes = 0
+                while (!inflater.finished()) {
+                    val count = inflater.inflate(buffer)
+                    if (count == 0) {
+                        if (inflater.needsInput() || inflater.needsDictionary()) {
+                            break
+                        }
+                        continue
+                    }
+                    totalBytes += count
+                    if (totalBytes > maxOutputBytes) {
+                        throw IllegalArgumentException(
+                            "Decompressed payload exceeds limit ($maxOutputBytes bytes)"
+                        )
+                    }
+                    outputStream.write(buffer, 0, count)
+                }
+                outputStream.toByteArray()
+            }
+        } finally {
+            inflater.end()
         }
     }
 

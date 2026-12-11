@@ -28,9 +28,11 @@ import org.ini4j.Ini
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
-import org.yaml.snakeyaml.TypeDescription
+import org.yaml.snakeyaml.LoaderOptions
 import org.yaml.snakeyaml.Yaml
+import org.yaml.snakeyaml.constructor.SafeConstructor
 import org.yaml.snakeyaml.error.YAMLException
+import org.yaml.snakeyaml.nodes.Tag
 import java.io.StringReader
 import androidx.core.net.toUri
 
@@ -234,9 +236,9 @@ object RawUpdater : GroupUpdater() {
 
             try {
 
-                val yaml = Yaml().apply {
-                    addTypeDescription(TypeDescription(String::class.java, "str"))
-                }.loadAs(text, Map::class.java)
+                val yaml = parseClashYaml(text) ?: error(
+                    app.getString(R.string.no_proxies_found_in_file)
+                )
 
                 val globalClientFingerprint = yaml["global-client-fingerprint"]?.toString() ?: ""
 
@@ -805,6 +807,25 @@ object RawUpdater : GroupUpdater() {
 
         proxies.forEach { it.initializeDefaultValues() }
         return proxies
+    }
+
+    internal fun parseClashYaml(text: String): Map<*, *>? {
+        val loaderOptions = LoaderOptions().apply {
+            maxAliasesForCollections = 50
+            nestingDepthLimit = 50
+            codePointLimit = 5 * 1024 * 1024
+            isAllowRecursiveKeys = false
+        }
+        val safeConstructor = object : SafeConstructor(loaderOptions) {
+            init {
+                val strConstruct = yamlConstructors[Tag.STR]
+                if (strConstruct != null) {
+                    yamlConstructors[Tag("str")] = strConstruct
+                    yamlConstructors[Tag("!str")] = strConstruct
+                }
+            }
+        }
+        return Yaml(safeConstructor).load<Any?>(text) as? Map<*, *>
     }
 
 }
