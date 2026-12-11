@@ -1,6 +1,7 @@
 package libcore
 
 import (
+	"net"
 	"sync"
 
 	tun "github.com/sagernet/sing-tun"
@@ -8,7 +9,18 @@ import (
 	"github.com/sagernet/sing/common/x/list"
 )
 
-var _ tun.DefaultInterfaceMonitor = (*interfaceMonitorStub)(nil)
+var (
+	_ tun.DefaultInterfaceMonitor = (*interfaceMonitorStub)(nil)
+	// Non-nil synthetic default interface prevents sing-box v1.14 NetworkManager from
+	// entering permanent NetworkPause() at StartStatePostStart (which would bring down
+	// WireGuard endpoints and stall URLTest groups). Actual socket protection is handled
+	// via PlatformInterface.AutoDetectInterfaceControl (VpnService.protect).
+	defaultAndroidInterface = &control.Interface{
+		Index: 1,
+		Name:  "default",
+		Flags: net.FlagUp,
+	}
+)
 
 type interfaceMonitorStub struct {
 	access       sync.Mutex
@@ -24,7 +36,7 @@ func (s *interfaceMonitorStub) Close() error {
 }
 
 func (s *interfaceMonitorStub) DefaultInterface() *control.Interface {
-	return nil
+	return defaultAndroidInterface
 }
 
 func (s *interfaceMonitorStub) OverrideAndroidVPN() bool {

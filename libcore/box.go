@@ -8,6 +8,7 @@ import (
 	"libcore/boxapi"
 	"libcore/device"
 	"log"
+	"net"
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
@@ -24,9 +25,40 @@ import (
 	"github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/option"
 	"github.com/sagernet/sing-box/protocol/group"
+	tun "github.com/sagernet/sing-tun"
+	N "github.com/sagernet/sing/common/network"
 	"github.com/sagernet/sing/service"
 	"github.com/sagernet/sing/service/pause"
 )
+
+// atomicStatsTracker is permanently registered on Router before Box.Start()
+// so SetV2rayStats() only performs an atomic pointer store without racing on Router.trackers.
+type atomicStatsTracker struct {
+	v2api *atomic.Pointer[boxapi.SbV2rayServer]
+}
+
+var _ adapter.ConnectionTracker = (*atomicStatsTracker)(nil)
+
+func (t *atomicStatsTracker) RoutedConnection(ctx context.Context, conn net.Conn, metadata adapter.InboundContext, matchedRule adapter.Rule, matchOutbound adapter.Outbound) net.Conn {
+	if s := t.v2api.Load(); s != nil {
+		return s.StatsService().RoutedConnection(ctx, conn, metadata, matchedRule, matchOutbound)
+	}
+	return conn
+}
+
+func (t *atomicStatsTracker) RoutedPacketConnection(ctx context.Context, conn N.PacketConn, metadata adapter.InboundContext, matchedRule adapter.Rule, matchOutbound adapter.Outbound) N.PacketConn {
+	if s := t.v2api.Load(); s != nil {
+		return s.StatsService().RoutedPacketConnection(ctx, conn, metadata, matchedRule, matchOutbound)
+	}
+	return conn
+}
+
+func (t *atomicStatsTracker) RoutedFlow(ctx context.Context, metadata adapter.InboundContext, matchedRule adapter.Rule, matchOutbound adapter.Outbound) tun.FlowTracker {
+	if s := t.v2api.Load(); s != nil {
+		return s.StatsService().RoutedFlow(ctx, metadata, matchedRule, matchOutbound)
+	}
+	return nil
+}
 
 var (
 	mainInstanceMu sync.Mutex
@@ -90,12 +122,14 @@ type BoxInstance struct {
 	access sync.Mutex
 
 	*box.Box
-	cancel context.CancelFunc
-	state  int
+	ctx            context.Context
+	cancel         context.CancelFunc
+	state          int
 
-	v2api        atomic.Pointer[boxapi.SbV2rayServer]
-	selector     *group.Selector
-	pauseManager pause.Manager
+	v2api          atomic.Pointer[boxapi.SbV2rayServer]
+	selector       *group.Selector
+	historyStorage *urltest.HistoryStorage
+	pauseManager   pause.Manager
 }
 
 // materializeLegacyGeoRuleSets resolves legacy "geoip:<code>" and "geosite:<code>"
@@ -207,28 +241,36 @@ func NewSingBoxInstance(config string, localTransport LocalDNSTransport) (b *Box
 		}
 	}
 
-	// create box
+	// create box (pass nil PlatformLogWriter so sing-box does not unconditionally open
+	// an exclusive bbolt cache.db lock that breaks concurrent TestInstance URL tests, then
+	// attach our platform log writer directly to LogFactory).
 	instance, err := box.New(box.Options{
-		Options:           options,
-		Context:           ctx,
-		PlatformLogWriter: boxPlatformLogWriter,
+		Options: options,
+		Context: ctx,
 	})
 	if err != nil {
 		cancel()
 		return nil, fmt.Errorf("create service: %v", err)
 	}
-
-	b = &BoxInstance{
-		Box:          instance,
-		cancel:       cancel,
-		pauseManager: service.FromContext[pause.Manager](ctx),
+	if lf := instance.LogFactory(); lf != nil {
+		lf.AttachPlatformWriter(boxPlatformLogWriter)
 	}
 
-	// selector
+	b = &BoxInstance{
+		Box:            instance,
+		ctx:            ctx,
+		cancel:         cancel,
+		historyStorage: historyStorage,
+		pauseManager:   service.FromContext[pause.Manager](ctx),
+	}
+
+	// Register a permanent lock-free tracker BEFORE Start() so SetV2rayStats() never mutates Router.trackers post-start.
+	instance.Router().AppendTracker(&atomicStatsTracker{v2api: &b.v2api})
+
+	// selector (watcher is started inside Start() once initial selection is populated)
 	if proxy, ok := b.Outbound().Outbound("proxy"); ok {
 		if selector, ok := proxy.(*group.Selector); ok {
 			b.selector = selector
-			watchSelectorChanges(ctx, historyStorage, selector)
 		}
 	}
 
@@ -246,6 +288,9 @@ func (b *BoxInstance) Start() (err error) {
 			return err
 		}
 		b.state = 1
+		if b.selector != nil {
+			watchSelectorChanges(b.ctx, b.historyStorage, b.selector)
+		}
 		return nil
 	}
 	return errors.New("already started")
@@ -315,7 +360,6 @@ func (b *BoxInstance) SetV2rayStats(outbounds string) {
 		Enabled:   true,
 		Outbounds: strings.Split(outbounds, "\n"),
 	})
-	b.Box.Router().AppendTracker(v2api.StatsService())
 	b.v2api.Store(v2api)
 }
 

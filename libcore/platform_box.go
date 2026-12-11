@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os"
 	"strings"
+	"sync"
 	"syscall"
 
 	"github.com/matsuridayo/libneko/neko_log"
@@ -24,7 +25,10 @@ import (
 
 var boxPlatformInterfaceInstance adapter.PlatformInterface = &boxPlatformInterfaceWrapper{}
 
-type boxPlatformInterfaceWrapper struct{}
+type boxPlatformInterfaceWrapper struct {
+	myAddrsMu sync.RWMutex
+	myAddrs   []netip.Addr
+}
 
 func (w *boxPlatformInterfaceWrapper) Initialize(n adapter.NetworkManager) error {
 	return nil
@@ -66,7 +70,22 @@ func (w *boxPlatformInterfaceWrapper) OpenInterface(options *tun.Options, platfo
 		return nil, fmt.Errorf("syscall.Dup: %v", err)
 	}
 	options.FileDescriptor = int(tunFd)
-	return tun.New(*options)
+	tunIf, err := tun.New(*options)
+	if err != nil {
+		_ = syscall.Close(tunFd)
+		return nil, err
+	}
+	addrs := make([]netip.Addr, 0, len(options.Inet4Address)+len(options.Inet6Address))
+	for _, p := range options.Inet4Address {
+		addrs = append(addrs, p.Addr())
+	}
+	for _, p := range options.Inet6Address {
+		addrs = append(addrs, p.Addr())
+	}
+	w.myAddrsMu.Lock()
+	w.myAddrs = addrs
+	w.myAddrsMu.Unlock()
+	return tunIf, nil
 }
 
 func (w *boxPlatformInterfaceWrapper) ProcessPlatformOptions(options option.TunPlatformOptions) error {
@@ -186,7 +205,7 @@ func (w *boxPlatformInterfaceWrapper) FindConnectionOwner(request *adapter.FindC
 }
 
 func (w *boxPlatformInterfaceWrapper) UsePlatformWIFIMonitor() bool {
-	return false
+	return true
 }
 
 func (w *boxPlatformInterfaceWrapper) UsePlatformNotification() bool {
@@ -202,7 +221,14 @@ func (w *boxPlatformInterfaceWrapper) CancelNotification(identifier string, type
 }
 
 func (w *boxPlatformInterfaceWrapper) MyInterfaceAddress() []netip.Addr {
-	return nil
+	w.myAddrsMu.RLock()
+	defer w.myAddrsMu.RUnlock()
+	if len(w.myAddrs) == 0 {
+		return nil
+	}
+	out := make([]netip.Addr, len(w.myAddrs))
+	copy(out, w.myAddrs)
+	return out
 }
 
 func (w *boxPlatformInterfaceWrapper) UsePlatformNeighborResolver() bool {

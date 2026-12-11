@@ -271,17 +271,19 @@ func TestCustomCACertsPrivateStore(t *testing.T) {
 }
 
 func TestSingBoxV114SchemaAndQueryStatsBatch(t *testing.T) {
-	t.Chdir(t.TempDir())
+	tmp := t.TempDir()
+	t.Chdir(tmp)
 	// Validates the exact sing-box v1.14.9 config shape emitted by ConfigBuilder.kt
-	// (typed DNS servers, FakeIP server, default_domain_resolver, route sniff/resolve/predefined,
-	// WireGuard endpoint, and lock-free QueryStatsBatch).
+	// (typed DNS servers with no empty-direct detour on dns-direct, detour="proxy" on dns-remote,
+	// FakeIP server, default_domain_resolver, route sniff/resolve/predefined, WireGuard endpoint,
+	// non-paused NetworkManager, no cache.db lock contention, and lock-free QueryStatsBatch).
 	cfg := `{
 		"log": {"level": "panic"},
 		"dns": {
 			"servers": [
 				{"type": "local", "tag": "dns-local"},
-				{"type": "https", "tag": "dns-direct", "server": "223.5.5.5", "path": "/dns-query", "detour": "direct"},
-				{"type": "https", "tag": "dns-remote", "server": "dns.google", "path": "/dns-query", "domain_resolver": "dns-direct"},
+				{"type": "https", "tag": "dns-direct", "server": "223.5.5.5", "path": "/dns-query"},
+				{"type": "https", "tag": "dns-remote", "server": "dns.google", "path": "/dns-query", "detour": "proxy", "domain_resolver": "dns-direct"},
 				{"type": "fakeip", "tag": "dns-fake", "inet4_range": "198.18.0.0/15", "inet6_range": "fc00::/18"}
 			],
 			"rules": [
@@ -313,7 +315,7 @@ func TestSingBoxV114SchemaAndQueryStatsBatch(t *testing.T) {
 			}
 		],
 		"outbounds": [
-			{"type": "direct", "tag": "proxy"},
+			{"type": "socks", "tag": "proxy", "server": "127.0.0.1", "server_port": 1080},
 			{"type": "direct", "tag": "direct"},
 			{"type": "direct", "tag": "bypass"}
 		],
@@ -335,15 +337,41 @@ func TestSingBoxV114SchemaAndQueryStatsBatch(t *testing.T) {
 	}
 	defer inst.Close()
 
+	if err := inst.Start(); err != nil {
+		t.Fatalf("BoxInstance.Start() failed on v1.14.9 schema: %v", err)
+	}
+
 	if inst.pauseManager == nil {
 		t.Fatalf("expected non-nil pauseManager on BoxInstance")
+	}
+	if inst.pauseManager.IsPaused() {
+		t.Fatalf("expected pauseManager not to be NetworkPaused after Start()")
+	}
+
+	// Ensure no spurious cache.db file was created and a concurrent second instance starts cleanly
+	if _, err := os.Stat(filepath.Join(tmp, "cache.db")); err == nil {
+		t.Fatalf("unexpected cache.db created when CacheFile option is disabled")
+	}
+	inst2, err := NewSingBoxInstance(cfg, nil)
+	if err != nil {
+		t.Fatalf("concurrent NewSingBoxInstance #2 failed: %v", err)
+	}
+	defer inst2.Close()
+	if err := inst2.Start(); err != nil {
+		t.Fatalf("concurrent BoxInstance #2 Start() failed: %v", err)
 	}
 
 	inst.SetV2rayStats("proxy\nbypass")
 	if got := inst.QueryStatsBatch("proxy\nbypass"); got != "" {
 		t.Fatalf("expected empty batch delta at idle, got %q", got)
 	}
-	// Exercise Sleep/Wake without panic
+	// Exercise Sleep/Wake and verify DeviceWake actually unpauses
 	inst.Sleep()
+	if !inst.pauseManager.IsPaused() {
+		t.Fatalf("expected pauseManager to be paused after Sleep()")
+	}
 	inst.Wake()
+	if inst.pauseManager.IsPaused() {
+		t.Fatalf("expected pauseManager to unpause after Wake()")
+	}
 }

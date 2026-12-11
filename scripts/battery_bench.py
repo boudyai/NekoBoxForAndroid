@@ -15,6 +15,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -235,34 +236,50 @@ def adb_shell(serial: str | None, cmd: str) -> str:
     return subprocess.check_output(adb_cmd(serial, "shell", cmd), text=True, stderr=subprocess.DEVNULL)
 
 
+def validate_package_name(pkg: str) -> str:
+    if not re.fullmatch(r"[A-Za-z0-9._]+", pkg):
+        raise ValueError(f"Invalid Android package name: {pkg!r}")
+    return pkg
+
+
 def sample_proc_stats(serial: str | None, package: str) -> dict:
     """Sample /proc/<pid>/stat and /proc/<pid>/status for app main, :bg, system_server, SystemUI."""
+    validate_package_name(package)
     targets = [package, f"{package}:bg", "system_server", "com.android.systemui"]
     out = {}
     for proc in targets:
-        pid_str = adb_shell(serial, f"pidof {proc} || true").strip()
+        pid_str = adb_shell(serial, f"pidof {shlex.quote(proc)} || true").strip()
         if not pid_str:
             continue
         pid = pid_str.split()[0]
+        if not pid.isdigit():
+            continue
         stat = adb_shell(serial, f"cat /proc/{pid}/stat 2>/dev/null || true").strip()
         status = adb_shell(serial, f"cat /proc/{pid}/status 2>/dev/null || true")
         if not stat:
             continue
         # Parse utime (field 14) and stime (field 15) after closing ')'
         rparen = stat.rfind(")")
+        if rparen == -1:
+            continue
         fields = stat[rparen + 2 :].split()
-        utime = int(fields[11]) if len(fields) > 12 else 0
-        stime = int(fields[12]) if len(fields) > 12 else 0
+        if len(fields) <= 12 or not fields[11].isdigit() or not fields[12].isdigit():
+            continue
+        utime = int(fields[11])
+        stime = int(fields[12])
         v_ctx = 0
         nv_ctx = 0
         vm_rss_kb = 0
         for line in status.splitlines():
+            parts = line.split()
+            if len(parts) < 2 or not parts[1].isdigit():
+                continue
             if line.startswith("voluntary_ctxt_switches:"):
-                v_ctx = int(line.split()[1])
+                v_ctx = int(parts[1])
             elif line.startswith("nonvoluntary_ctxt_switches:"):
-                nv_ctx = int(line.split()[1])
+                nv_ctx = int(parts[1])
             elif line.startswith("VmRSS:"):
-                vm_rss_kb = int(line.split()[1])
+                vm_rss_kb = int(parts[1])
         out[proc] = {
             "pid": int(pid),
             "ticks": utime + stime,
@@ -275,34 +292,39 @@ def sample_proc_stats(serial: str | None, package: str) -> dict:
 
 def run_device_benchmark(args: argparse.Namespace) -> None:
     serial = args.serial
-    pkg = args.package
+    pkg = validate_package_name(args.package)
     duration = args.duration
 
     hz_str = adb_shell(serial, "getconf CLK_TCK 2>/dev/null || echo 100").strip()
     clk_tck = int(hz_str) if hz_str.isdigit() else 100
 
     print(f"[device] Resetting batterystats on {serial or 'default'} (package={pkg}, duration={duration}s, scenario={args.scenario})...")
-    adb_shell(serial, "dumpsys battery unplug || true")
-    adb_shell(serial, "dumpsys batterystats --reset")
+    try:
+        adb_shell(serial, "dumpsys battery unplug || true")
+        adb_shell(serial, "dumpsys batterystats --reset")
 
-    if args.scenario == "screen_off_idle":
-        adb_shell(serial, "input keyevent 223 || true")  # KEYCODE_SLEEP
-        time.sleep(2)
-        adb_shell(serial, "dumpsys deviceidle force-idle || true")
-    else:
-        adb_shell(serial, "dumpsys deviceidle unforce || true")
-        adb_shell(serial, "input keyevent 224 || true")  # KEYCODE_WAKEUP
+        if args.scenario == "screen_off_idle":
+            adb_shell(serial, "input keyevent 223 || true")  # KEYCODE_SLEEP
+            time.sleep(2)
+            adb_shell(serial, "dumpsys deviceidle force-idle || true")
+        else:
+            adb_shell(serial, "dumpsys deviceidle unforce || true")
+            adb_shell(serial, "input keyevent 224 || true")  # KEYCODE_WAKEUP
 
-    s0 = sample_proc_stats(serial, pkg)
-    t0 = time.monotonic()
-    time.sleep(duration)
-    elapsed = time.monotonic() - t0
-    s1 = sample_proc_stats(serial, pkg)
+        s0 = sample_proc_stats(serial, pkg)
+        t0 = time.monotonic()
+        time.sleep(duration)
+        elapsed = time.monotonic() - t0
+        s1 = sample_proc_stats(serial, pkg)
 
-    bstats = adb_shell(serial, f"dumpsys batterystats {pkg}")
-    power = adb_shell(serial, "dumpsys power | grep -E 'PARTIAL_WAKE_LOCK|mWakefulness' || true")
-    adb_shell(serial, "dumpsys battery reset || true")
-    adb_shell(serial, "dumpsys deviceidle unforce || true")
+        bstats = adb_shell(serial, f"dumpsys batterystats {shlex.quote(pkg)}")
+        power = adb_shell(serial, "dumpsys power | grep -E 'PARTIAL_WAKE_LOCK|mWakefulness' || true")
+    finally:
+        try:
+            adb_shell(serial, "dumpsys battery reset || true")
+            adb_shell(serial, "dumpsys deviceidle unforce || true")
+        except Exception:
+            pass
 
     scale = 60.0 / elapsed
     proc_deltas = {}
