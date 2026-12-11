@@ -14,6 +14,7 @@ import io.nekohasekai.sagernet.ktx.runOnDefaultDispatcher
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 class TrafficLooper(
     val data: BaseService.Data,
@@ -24,24 +25,41 @@ class TrafficLooper(
     private val idMap = ConcurrentHashMap<Long, TrafficUpdater.TrafficLooperData>() // id to 1 data
     private val tagMap = ConcurrentHashMap<String, TrafficUpdater.TrafficLooperData>() // tag to 1 data
     private val wakeChannel = Channel<Unit>(Channel.CONFLATED)
+    private val uiAttachEpoch = AtomicLong(0L)
+    private val baseDelayMs: Long = DataStore.speedInterval.toLong()
 
-    @Volatile
-    private var powerPolicy: TrafficPowerPolicy? = null
+    // Initialized eagerly at construction so screen/Doze/UI callbacks arriving before loop() starts are never dropped.
+    private val powerPolicy = TrafficPowerPolicy(
+        baseIntervalMs = baseDelayMs.coerceAtLeast(1000L),
+        initialScreenInteractive = SagerNet.power.isInteractive,
+        initialDozeMode = SagerNet.power.isDeviceIdleMode,
+        initialForegroundUi = data.binder.callbackIdMap.containsValue(
+            SagerConnection.CONNECTION_ID_MAIN_ACTIVITY_FOREGROUND
+        ),
+    )
 
     fun onScreenInteractiveChanged(interactive: Boolean) {
-        if (powerPolicy?.setScreenInteractive(interactive) == true) {
+        if (powerPolicy.setScreenInteractive(interactive)) {
             wakeChannel.trySend(Unit)
         }
     }
 
     fun onDozeChanged(doze: Boolean) {
-        if (powerPolicy?.setDozeMode(doze) == true) {
+        if (powerPolicy.setDozeMode(doze)) {
             wakeChannel.trySend(Unit)
         }
     }
 
     fun onUiForegroundChanged(foreground: Boolean) {
-        if (powerPolicy?.setForegroundUi(foreground) == true) {
+        if (powerPolicy.setForegroundUi(foreground)) {
+            if (foreground) uiAttachEpoch.incrementAndGet()
+            wakeChannel.trySend(Unit)
+        }
+    }
+
+    fun onForegroundUiAttached() {
+        uiAttachEpoch.incrementAndGet()
+        if (powerPolicy.onForegroundUiAttached()) {
             wakeChannel.trySend(Unit)
         }
     }
@@ -109,20 +127,12 @@ class TrafficLooper(
     }
 
     private suspend fun loop() {
-        val delayMs = DataStore.speedInterval.toLong()
+        val delayMs = baseDelayMs
         val showDirectSpeed = DataStore.showDirectSpeed
         val profileTrafficStatistics = DataStore.profileTrafficStatistics
         if (delayMs <= 0L) return
 
-        val policy = TrafficPowerPolicy(
-            baseIntervalMs = delayMs,
-            initialScreenInteractive = SagerNet.power.isInteractive,
-            initialDozeMode = SagerNet.power.isDeviceIdleMode,
-            initialForegroundUi = data.binder.callbackIdMap.containsValue(
-                SagerConnection.CONNECTION_ID_MAIN_ACTIVITY_FOREGROUND
-            ),
-        )
-        powerPolicy = policy
+        val policy = powerPolicy
 
         var trafficUpdater: TrafficUpdater? = null
         var proxy: ProxyInstance?
@@ -131,6 +141,7 @@ class TrafficLooper(
         val itemBypass = TrafficUpdater.TrafficLooperData(tag = TAG_BYPASS)
         val lastSentRx = HashMap<Long, Long>()
         val lastSentTx = HashMap<Long, Long>()
+        var seenUiAttachEpoch = uiAttachEpoch.get()
         var lastSleepMs = delayMs
 
         while (currentCoroutineContext().isActive) {
@@ -143,7 +154,8 @@ class TrafficLooper(
                 if (policy.shouldPause()) {
                     wakeChannel.receive()
                     if (!currentCoroutineContext().isActive) return
-                    trafficUpdater.resetTimestamps()
+                    trafficUpdater.drainAndResetTimestamps()
+                    lastSleepMs = delayMs
                     continue
                 }
             }
@@ -220,6 +232,12 @@ class TrafficLooper(
             )
 
             // broadcast (MainActivity) - skip redundant zero-delta broadcasts and send changed profiles only
+            val currentUiEpoch = uiAttachEpoch.get()
+            if (currentUiEpoch != seenUiAttachEpoch) {
+                seenUiAttachEpoch = currentUiEpoch
+                lastSentRx.clear()
+                lastSentTx.clear()
+            }
             val hasForegroundUi = data.state == BaseService.State.Connected &&
                 data.binder.callbackIdMap.containsValue(SagerConnection.CONNECTION_ID_MAIN_ACTIVITY_FOREGROUND)
             if (hasForegroundUi) {

@@ -347,6 +347,9 @@ public class SingBoxOptions {
 
         public String inet6_range;
 
+        @SerializedName("interface")
+        public String interface_;
+
         public String address;
 
         public String address_resolver;

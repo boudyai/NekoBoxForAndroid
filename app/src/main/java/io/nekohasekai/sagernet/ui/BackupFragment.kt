@@ -319,6 +319,7 @@ class BackupFragment : NamedFragment(R.layout.layout_backup) {
             }
             PublicDatabase.kvPairDao.reset()
             PublicDatabase.kvPairDao.insert(settings)
+            DataStore.configurationStore.invalidateCache()
         }
     }
 

@@ -83,6 +83,17 @@ class TrafficPowerPolicy(
         return false
     }
 
+    /**
+     * Called whenever a foreground Activity registers (including Activity recreation while
+     * the previous instance is still bound) so fresh speed + traffic snapshots are pushed.
+     */
+    fun onForegroundUiAttached(): Boolean = synchronized(lock) {
+        hasForegroundUi = true
+        idleStreak = 0
+        zeroUiBroadcast = false
+        true
+    }
+
     fun evaluateTick(hasTraffic: Boolean, elapsedMs: Long = baseIntervalMs): TickDecision = synchronized(lock) {
         msSinceLastNotification += maxOf(0L, elapsedMs)
         if (hasTraffic) {

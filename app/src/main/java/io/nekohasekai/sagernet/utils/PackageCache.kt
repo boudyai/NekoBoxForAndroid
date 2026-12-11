@@ -73,11 +73,13 @@ object PackageCache {
         }
         if (!registerd.get()) {
             register()
+        }
+        if (::packageMap.isInitialized) {
             return
         }
         runBlocking {
             loaded.withLock {
-                // just await
+                // wait for the thread that won registerd.getAndSet(true) to finish reload()
             }
         }
     }

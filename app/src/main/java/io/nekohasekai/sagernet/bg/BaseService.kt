@@ -129,7 +129,11 @@ class BaseService {
             if (callbackIdMap.put(key, id) == null) {
                 callbacks.register(cb)
             }
-            notifyForegroundUiChanged()
+            if (id == SagerConnection.CONNECTION_ID_MAIN_ACTIVITY_FOREGROUND) {
+                data?.proxy?.looper?.onForegroundUiAttached()
+            } else {
+                notifyForegroundUiChanged()
+            }
         }
 
         private val broadcastMutex = Mutex()
@@ -197,6 +201,7 @@ class BaseService {
             if (intent.action == Action.SERVICE) data.binder else null
 
         fun reload() {
+            DataStore.configurationStore.invalidateCache()
             if (DataStore.selectedProxy == 0L) {
                 stopRunner(false, (this as Context).getString(R.string.profile_empty))
                 return
@@ -337,6 +342,7 @@ class BaseService {
 
         fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
             DataStore.baseService = this
+            DataStore.configurationStore.invalidateCache()
 
             val data = data
             if (data.state != State.Stopped) {

@@ -76,6 +76,10 @@ fun parseSingBoxDnsServer(
             }
             lower.startsWith("dhcp://") -> {
                 type = "dhcp"
+                val iface = trimmed.substringAfter("://").trim()
+                if (iface.isNotEmpty() && !iface.equals("auto", ignoreCase = true)) {
+                    interface_ = iface
+                }
                 return@apply
             }
         }
@@ -736,11 +740,13 @@ fun buildConfig(
 
         directDNS.firstOrNull().let {
             val raw = it ?: throw Exception("No direct DNS, check your settings!")
+            // Omit detour for dns-direct: in sing-box v1.14 typed DNS servers dial directly
+            // by default, and pointing detour at an empty "direct" outbound is rejected at Start().
             dns.servers.add(
                 parseSingBoxDnsServer(
                     raw = raw,
                     tag = "dns-direct",
-                    detour = TAG_DIRECT,
+                    detour = null,
                     domainResolver = "dns-local",
                 )
             )
@@ -750,10 +756,12 @@ fun buildConfig(
             // Always use direct DNS for urlTest
             if (!forTest) {
                 val raw = it ?: throw Exception("No remote DNS, check your settings!")
+                // In sing-box v1.14 typed DNS servers default to direct; explicitly route dns-remote via TAG_PROXY.
                 dns.servers.add(
                     parseSingBoxDnsServer(
                         raw = raw,
                         tag = "dns-remote",
+                        detour = TAG_PROXY,
                         domainResolver = "dns-direct",
                     )
                 )

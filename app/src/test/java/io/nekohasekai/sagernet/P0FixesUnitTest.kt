@@ -161,22 +161,24 @@ class P0FixesUnitTest {
         val doh = parseSingBoxDnsServer(
             raw = "https://dns.google/dns-query",
             tag = "dns-remote",
+            detour = "proxy",
             domainResolver = "dns-direct"
         )
         assertEquals("https", doh.type)
         assertEquals("dns.google", doh.server)
         assertEquals("/dns-query", doh.path)
+        assertEquals("proxy", doh.detour)
         assertEquals("dns-direct", doh.domain_resolver)
 
         val dohIp = parseSingBoxDnsServer(
             raw = "https://223.5.5.5/dns-query",
             tag = "dns-direct",
-            detour = "direct",
+            detour = null,
             domainResolver = "dns-local"
         )
         assertEquals("https", dohIp.type)
         assertEquals("223.5.5.5", dohIp.server)
-        assertEquals("direct", dohIp.detour)
+        assertEquals(null, dohIp.detour)
         assertEquals(null, dohIp.domain_resolver) // IP server needs no domain_resolver
 
         val udp = parseSingBoxDnsServer("8.8.8.8:5353", tag = "dns-direct")
@@ -187,6 +189,14 @@ class P0FixesUnitTest {
         val local = parseSingBoxDnsServer("local", tag = "dns-local", detour = "direct")
         assertEquals("local", local.type)
         assertEquals(null, local.detour)
+
+        val dhcpAuto = parseSingBoxDnsServer("dhcp://auto", tag = "dns-dhcp")
+        assertEquals("dhcp", dhcpAuto.type)
+        assertEquals(null, dhcpAuto.interface_)
+
+        val dhcpIface = parseSingBoxDnsServer("dhcp://wlan0", tag = "dns-dhcp")
+        assertEquals("dhcp", dhcpIface.type)
+        assertEquals("wlan0", dhcpIface.interface_)
     }
 
     @Test

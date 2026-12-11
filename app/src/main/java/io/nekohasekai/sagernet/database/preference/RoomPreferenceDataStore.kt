@@ -2,6 +2,7 @@ package io.nekohasekai.sagernet.database.preference
 
 import androidx.preference.PreferenceDataStore
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 @Suppress("MemberVisibilityCanBePrivate", "unused")
 open class RoomPreferenceDataStore(private val kvPairDao: KeyValuePair.Dao) :
@@ -11,12 +12,17 @@ open class RoomPreferenceDataStore(private val kvPairDao: KeyValuePair.Dao) :
         val NULL_SENTINEL = Any()
     }
 
-    // Read-through in-memory cache eliminates repeated synchronous SQLite queries on hot UI/service paths.
-    // Invalidated locally on every write/remove/reset and cross-process via Room InvalidationTracker.
+    // Lock-free read-through cache for hot reads; generation epoch prevents stale in-flight
+    // SQLite reads from overwriting newer writes, resets, or cross-process invalidations.
     private val cache = ConcurrentHashMap<String, Any>()
+    private val generation = AtomicLong(0L)
+    private val writeLock = Any()
 
     fun invalidateCache() {
-        cache.clear()
+        synchronized(writeLock) {
+            generation.incrementAndGet()
+            cache.clear()
+        }
     }
 
     private fun readPair(key: String): KeyValuePair? {
@@ -24,9 +30,23 @@ open class RoomPreferenceDataStore(private val kvPairDao: KeyValuePair.Dao) :
         if (cached != null) {
             return if (cached === NULL_SENTINEL) null else cached as KeyValuePair
         }
+        val readGen = generation.get()
         val fetched = kvPairDao[key]
-        cache[key] = fetched ?: NULL_SENTINEL
+        synchronized(writeLock) {
+            if (generation.get() == readGen) {
+                cache[key] = fetched ?: NULL_SENTINEL
+            }
+        }
         return fetched
+    }
+
+    private fun writePair(key: String, pair: KeyValuePair) {
+        synchronized(writeLock) {
+            kvPairDao.put(pair)
+            generation.incrementAndGet()
+            cache[key] = pair
+        }
+        fireChangeListener(key)
     }
 
     fun getBoolean(key: String) = readPair(key)?.boolean
@@ -35,9 +55,11 @@ open class RoomPreferenceDataStore(private val kvPairDao: KeyValuePair.Dao) :
     fun getLong(key: String) = readPair(key)?.long
     fun getString(key: String) = readPair(key)?.string
     fun getStringSet(key: String) = readPair(key)?.stringSet
-    fun reset(): Int {
+    fun reset(): Int = synchronized(writeLock) {
+        val deleted = kvPairDao.reset()
+        generation.incrementAndGet()
         cache.clear()
-        return kvPairDao.reset()
+        deleted
     }
 
     override fun getBoolean(key: String, defValue: Boolean) = getBoolean(key) ?: defValue
@@ -58,52 +80,33 @@ open class RoomPreferenceDataStore(private val kvPairDao: KeyValuePair.Dao) :
         if (value == null) remove(key) else putLong(key, value.toLong())
 
     fun putLong(key: String, value: Long?) = if (value == null) remove(key) else putLong(key, value)
-    override fun putBoolean(key: String, value: Boolean) {
-        val pair = KeyValuePair(key).put(value)
-        kvPairDao.put(pair)
-        cache[key] = pair
-        fireChangeListener(key)
-    }
+    override fun putBoolean(key: String, value: Boolean) =
+        writePair(key, KeyValuePair(key).put(value))
 
-    override fun putFloat(key: String, value: Float) {
-        val pair = KeyValuePair(key).put(value)
-        kvPairDao.put(pair)
-        cache[key] = pair
-        fireChangeListener(key)
-    }
+    override fun putFloat(key: String, value: Float) =
+        writePair(key, KeyValuePair(key).put(value))
 
-    override fun putInt(key: String, value: Int) {
-        val pair = KeyValuePair(key).put(value.toLong())
-        kvPairDao.put(pair)
-        cache[key] = pair
-        fireChangeListener(key)
-    }
+    override fun putInt(key: String, value: Int) =
+        writePair(key, KeyValuePair(key).put(value.toLong()))
 
-    override fun putLong(key: String, value: Long) {
-        val pair = KeyValuePair(key).put(value)
-        kvPairDao.put(pair)
-        cache[key] = pair
-        fireChangeListener(key)
-    }
+    override fun putLong(key: String, value: Long) =
+        writePair(key, KeyValuePair(key).put(value))
 
     override fun putString(key: String, value: String?) = if (value == null) remove(key) else {
-        val pair = KeyValuePair(key).put(value)
-        kvPairDao.put(pair)
-        cache[key] = pair
-        fireChangeListener(key)
+        writePair(key, KeyValuePair(key).put(value))
     }
 
     override fun putStringSet(key: String, values: MutableSet<String>?) =
         if (values == null) remove(key) else {
-            val pair = KeyValuePair(key).put(values)
-            kvPairDao.put(pair)
-            cache[key] = pair
-            fireChangeListener(key)
+            writePair(key, KeyValuePair(key).put(values))
         }
 
     fun remove(key: String) {
-        kvPairDao.delete(key)
-        cache[key] = NULL_SENTINEL
+        synchronized(writeLock) {
+            kvPairDao.delete(key)
+            generation.incrementAndGet()
+            cache[key] = NULL_SENTINEL
+        }
         fireChangeListener(key)
     }
 

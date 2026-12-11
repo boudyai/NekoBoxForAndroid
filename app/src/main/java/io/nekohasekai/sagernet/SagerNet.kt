@@ -74,13 +74,6 @@ class SagerNet : Application(),
                 nativeInterface, nativeInterface, LocalResolverImpl
             )
             coreInitialized = true
-            if (isMainProcess) {
-                runOnDefaultDispatcher {
-                    DefaultNetworkListener.start(this@SagerNet) {
-                        underlyingNetwork = it
-                    }
-                }
-            }
         }
     }
 
@@ -117,6 +110,11 @@ class SagerNet : Application(),
         if (isMainProcess) {
             Theme.apply(this)
             Theme.applyNightTheme()
+            runOnDefaultDispatcher {
+                DefaultNetworkListener.start(this) {
+                    underlyingNetwork = it
+                }
+            }
         }
 
         if (BuildConfig.DEBUG) {

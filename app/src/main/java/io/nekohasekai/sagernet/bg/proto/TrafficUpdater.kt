@@ -21,13 +21,53 @@ class TrafficUpdater(
     private var cachedTags: String = ""
     private var cachedTagCount: Int = -1
 
-    fun resetTimestamps() {
+    /**
+     * Drains any bytes accumulated in Go counters during screen-off/Doze suspension,
+     * folding them into [TrafficLooperData.tx]/[TrafficLooperData.rx] totals while
+     * keeping instantaneous rates at 0 and resetting timestamps so waking up never
+     * produces a bogus multi-GB/s speed spike.
+     */
+    fun drainAndResetTimestamps() {
+        val tagsQuery = buildActiveTagsQuery()
+        if (tagsQuery.isNotEmpty()) {
+            val raw = box.queryStatsBatch(tagsQuery)
+            val deltas = parseBatchDeltas(raw)
+            if (deltas.isNotEmpty()) {
+                items.forEach { item ->
+                    if (item.ignore) return@forEach
+                    val pair = deltas[item.tag] ?: return@forEach
+                    item.tx += pair.first
+                    item.rx += pair.second
+                }
+            }
+        }
         val now = System.currentTimeMillis()
         items.forEach { item ->
             item.lastUpdate = now
-            item.rxRate = 0
-            item.txRate = 0
+            item.rxRate = 0L
+            item.txRate = 0L
         }
+    }
+
+    private fun parseBatchDeltas(raw: String): HashMap<String, Pair<Long, Long>> {
+        val deltas = HashMap<String, Pair<Long, Long>>()
+        if (raw.isEmpty()) return deltas
+        var start = 0
+        while (start < raw.length) {
+            val nl = raw.indexOf('\n', start).let { if (it < 0) raw.length else it }
+            if (nl > start) {
+                val t1 = raw.indexOf('\t', start)
+                val t2 = if (t1 in (start + 1) until nl) raw.indexOf('\t', t1 + 1) else -1
+                if (t1 > start && t2 > t1 && t2 < nl) {
+                    val tag = raw.substring(start, t1)
+                    val tx = raw.substring(t1 + 1, t2).toLongOrNull() ?: 0L
+                    val rx = raw.substring(t2 + 1, nl).toLongOrNull() ?: 0L
+                    deltas[tag] = tx to rx
+                }
+            }
+            start = nl + 1
+        }
+        return deltas
     }
 
     private fun buildActiveTagsQuery(): String {
@@ -59,24 +99,7 @@ class TrafficUpdater(
 
         val now = System.currentTimeMillis()
         val raw = box.queryStatsBatch(tagsQuery)
-        val deltas = HashMap<String, Pair<Long, Long>>()
-        if (raw.isNotEmpty()) {
-            var start = 0
-            while (start < raw.length) {
-                val nl = raw.indexOf('\n', start).let { if (it < 0) raw.length else it }
-                if (nl > start) {
-                    val t1 = raw.indexOf('\t', start)
-                    val t2 = if (t1 in (start + 1) until nl) raw.indexOf('\t', t1 + 1) else -1
-                    if (t1 > start && t2 > t1 && t2 < nl) {
-                        val tag = raw.substring(start, t1)
-                        val tx = raw.substring(t1 + 1, t2).toLongOrNull() ?: 0L
-                        val rx = raw.substring(t2 + 1, nl).toLongOrNull() ?: 0L
-                        deltas[tag] = tx to rx
-                    }
-                }
-                start = nl + 1
-            }
-        }
+        val deltas = parseBatchDeltas(raw)
 
         var anyTraffic = false
         items.forEach { item ->

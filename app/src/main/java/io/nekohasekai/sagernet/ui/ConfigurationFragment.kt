@@ -722,10 +722,10 @@ class ConfigurationFragment @JvmOverloads constructor(
                         var address = profile.requireBean().serverAddress
                         if (!address.isIpAddress()) {
                             try {
-                                SagerNet.underlyingNetwork!!.getAllByName(address).apply {
-                                    if (isNotEmpty()) {
-                                        address = this[0].hostAddress
-                                    }
+                                val resolved = SagerNet.underlyingNetwork?.getAllByName(address)
+                                    ?: java.net.InetAddress.getAllByName(address)
+                                if (resolved.isNotEmpty()) {
+                                    address = resolved[0].hostAddress
                                 }
                             } catch (ignored: UnknownHostException) {
                             }
