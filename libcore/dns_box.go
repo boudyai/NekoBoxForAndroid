@@ -74,6 +74,9 @@ func (p *platformLocalDNSTransport) Exchange(ctx context.Context, message *mDNS.
 		return responseMessage, nil
 	} else {
 		// Lookup - Android 10 以下
+		if len(message.Question) == 0 {
+			return nil, E.New("empty dns question")
+		}
 
 		question := message.Question[0]
 		var network string
@@ -87,8 +90,11 @@ func (p *platformLocalDNSTransport) Exchange(ctx context.Context, message *mDNS.
 		}
 
 		done := make(chan struct{})
+		callCtx, cancelCall := context.WithCancel(ctx)
+		defer cancelCall()
 		response := &ExchangeContext{
-			context: ctx,
+			context: callCtx,
+			doneCh:  done,
 			done: sync.OnceFunc(func() {
 				close(done)
 			}),
@@ -129,13 +135,21 @@ type ExchangeContext struct {
 	message   mDNS.Msg
 	addresses []netip.Addr
 	error     error
+	doneCh    <-chan struct{}
 	done      func()
 }
 
 func (c *ExchangeContext) OnCancel(callback Func) {
+	if callback == nil {
+		return
+	}
 	go func() {
-		<-c.context.Done()
-		callback.Invoke()
+		select {
+		case <-c.doneCh:
+			return
+		case <-c.context.Done():
+			_ = callback.Invoke()
+		}
 	}()
 }
 
@@ -145,6 +159,7 @@ func (c *ExchangeContext) Success(result string) {
 	}), func(it string) netip.Addr {
 		return M.ParseSocksaddrHostPort(it, 0).Unwrap().Addr
 	})
+	c.done()
 }
 
 func (c *ExchangeContext) RawSuccess(result []byte) {

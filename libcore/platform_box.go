@@ -28,7 +28,13 @@ var boxPlatformInterfaceInstance platform.Interface = &boxPlatformInterfaceWrapp
 type boxPlatformInterfaceWrapper struct{}
 
 func (w *boxPlatformInterfaceWrapper) ReadWIFIState() adapter.WIFIState {
+	if intfBox == nil {
+		return adapter.WIFIState{}
+	}
 	state := strings.Split(intfBox.WIFIState(), ",")
+	if len(state) < 2 {
+		return adapter.WIFIState{}
+	}
 	return adapter.WIFIState{
 		SSID:  state[0],
 		BSSID: state[1],
@@ -105,7 +111,7 @@ func (w *boxPlatformInterfaceWrapper) SendNotification(notification *platform.No
 }
 
 func (s *boxPlatformInterfaceWrapper) SystemCertificates() []string {
-	return nil
+	return getCustomCACerts()
 }
 
 // Android not using
@@ -123,7 +129,7 @@ func (w *boxPlatformInterfaceWrapper) FindProcessInfo(ctx context.Context, netwo
 	var uid int32
 	if useProcfs {
 		uid = procfs.ResolveSocketByProcSearch(network, source, destination)
-		if uid == -1 {
+		if uid < 0 {
 			return nil, E.New("procfs: not found")
 		}
 	} else {
@@ -140,6 +146,9 @@ func (w *boxPlatformInterfaceWrapper) FindProcessInfo(ctx context.Context, netwo
 		uid, err = intfBox.FindConnectionOwner(ipProtocol, source.Addr().String(), int32(source.Port()), destination.Addr().String(), int32(destination.Port()))
 		if err != nil {
 			return nil, err
+		}
+		if uid < 0 {
+			return nil, E.New("android: process owner not found")
 		}
 	}
 	packageName, _ := intfBox.PackageNameByUid(uid)

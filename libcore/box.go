@@ -11,6 +11,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/matsuridayo/libneko/protect_server"
 	"github.com/matsuridayo/libneko/speedtest"
@@ -32,7 +33,17 @@ func init() {
 	dialer.DoNotSelectInterface = true
 }
 
-var mainInstance *BoxInstance
+var (
+	mainInstanceMu sync.Mutex
+	mainInstance   *BoxInstance
+	protectCloser  io.Closer
+)
+
+func getMainInstance() *BoxInstance {
+	mainInstanceMu.Lock()
+	defer mainInstanceMu.Unlock()
+	return mainInstance
+}
 
 func VersionBox() string {
 	version := []string{
@@ -74,7 +85,7 @@ type BoxInstance struct {
 	cancel context.CancelFunc
 	state  int
 
-	v2api        *boxapi.SbV2rayServer
+	v2api        atomic.Pointer[boxapi.SbV2rayServer]
 	selector     *group.Selector
 	pauseManager pause.Manager
 }
@@ -95,6 +106,7 @@ func NewSingBoxInstance(config string, localTransport LocalDNSTransport) (b *Box
 	var options option.Options
 	err = options.UnmarshalJSONContext(ctx, []byte(config))
 	if err != nil {
+		cancel()
 		return nil, fmt.Errorf("decode config: %v", err)
 	}
 
@@ -132,8 +144,11 @@ func (b *BoxInstance) Start() (err error) {
 	defer device.DeferPanicToError("box.Start", func(err_ error) { err = err_ })
 
 	if b.state == 0 {
+		if err := b.Box.Start(); err != nil {
+			return err
+		}
 		b.state = 1
-		return b.Box.Start()
+		return nil
 	}
 	return errors.New("already started")
 }
@@ -151,10 +166,12 @@ func (b *BoxInstance) Close() (err error) {
 	b.state = 2
 
 	// clear main instance
+	mainInstanceMu.Lock()
 	if mainInstance == b {
 		mainInstance = nil
-		goServeProtect(false)
+		goServeProtectLocked(false)
 	}
+	mainInstanceMu.Unlock()
 
 	// close box
 	if b.cancel != nil {
@@ -181,29 +198,33 @@ func (b *BoxInstance) Wake() {
 }
 
 func (b *BoxInstance) SetAsMain() {
+	mainInstanceMu.Lock()
+	defer mainInstanceMu.Unlock()
 	mainInstance = b
-	goServeProtect(true)
+	goServeProtectLocked(true)
 }
 
 func (b *BoxInstance) SetV2rayStats(outbounds string) {
 	b.access.Lock()
 	defer b.access.Unlock()
-	if b.v2api != nil {
+	if b.v2api.Load() != nil {
 		log.Println("duplicate call of SetV2rayStats")
 		return
 	}
-	b.v2api = boxapi.NewSbV2rayServer(option.V2RayStatsServiceOptions{
+	v2api := boxapi.NewSbV2rayServer(option.V2RayStatsServiceOptions{
 		Enabled:   true,
 		Outbounds: strings.Split(outbounds, "\n"),
 	})
-	b.Box.Router().AppendTracker(b.v2api.StatsService())
+	b.Box.Router().AppendTracker(v2api.StatsService())
+	b.v2api.Store(v2api)
 }
 
 func (b *BoxInstance) QueryStats(tag, direct string) int64 {
-	if b.v2api == nil {
+	v2api := b.v2api.Load()
+	if v2api == nil {
 		return 0
 	}
-	return b.v2api.QueryStats(fmt.Sprintf("outbound>>>%s>>>traffic>>>%s", tag, direct))
+	return v2api.QueryStats(fmt.Sprintf("outbound>>>%s>>>traffic>>>%s", tag, direct))
 }
 
 func (b *BoxInstance) SelectOutbound(tag string) bool {
@@ -218,32 +239,30 @@ func UrlTest(i *BoxInstance, link string, timeout int32) (latency int32, err err
 	var connectionTracker adapter.ConnectionTracker
 	// test i
 	if i != nil {
-		if i.v2api != nil {
-			connectionTracker = i.v2api.StatsService()
+		if v2api := i.v2api.Load(); v2api != nil {
+			connectionTracker = v2api.StatsService()
 		}
 		return speedtest.UrlTest(boxapi.CreateProxyHttpClient(i.Box, connectionTracker), link, timeout, speedtest.UrlTestStandard_RTT)
 	}
-	// test direct
-	if mainInstance == nil {
+	// snapshot mainInstance under lock to avoid TOCTOU race with Close()
+	inst := getMainInstance()
+	if inst == nil {
 		return speedtest.UrlTest(boxapi.CreateProxyHttpClient(nil, nil), link, timeout, speedtest.UrlTestStandard_RTT)
 	}
-	// test mainInstance
-	if mainInstance.v2api != nil {
-		connectionTracker = mainInstance.v2api.StatsService()
+	if v2api := inst.v2api.Load(); v2api != nil {
+		connectionTracker = v2api.StatsService()
 	}
-	return speedtest.UrlTest(boxapi.CreateProxyHttpClient(mainInstance.Box, connectionTracker), link, timeout, speedtest.UrlTestStandard_RTT)
+	return speedtest.UrlTest(boxapi.CreateProxyHttpClient(inst.Box, connectionTracker), link, timeout, speedtest.UrlTestStandard_RTT)
 }
 
-var protectCloser io.Closer
-
-func goServeProtect(start bool) {
+func goServeProtectLocked(start bool) {
 	if protectCloser != nil {
-		protectCloser.Close()
+		_ = protectCloser.Close()
 		protectCloser = nil
 	}
 	if start {
 		protectCloser = protect_server.ServeProtect("protect_path", false, 0, func(fd int) {
-			intfBox.AutoDetectInterfaceControl(int32(fd))
+			_ = intfBox.AutoDetectInterfaceControl(int32(fd))
 		})
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 
 	"golang.org/x/mobile/asset"
 )
@@ -19,7 +20,7 @@ func extractAssets() {
 	extract := func(name string) {
 		err := extractAssetName(name, useOfficialAssets)
 		if err != nil {
-			log.Println("Extract", geoipDat, "failed:", err)
+			log.Println("Extract", name, "failed:", err)
 		}
 	}
 
@@ -70,7 +71,7 @@ func extractAssetName(name string, useOfficialAssets bool) error {
 		if err != nil {
 			return fmt.Errorf("read internal version: %v", err)
 		}
-		assetVersion = string(b)
+		assetVersion = strings.TrimSpace(string(b))
 		return nil
 	}
 	if err := loadAssetVersion(); err != nil {
@@ -88,9 +89,9 @@ func extractAssetName(name string, useOfficialAssets bool) error {
 		if err != nil {
 			// versionFileMissing
 			doExtract = true
-			_ = os.RemoveAll(version)
+			_ = os.RemoveAll(dir + version)
 		} else {
-			localVersion = string(b)
+			localVersion = strings.TrimSpace(string(b))
 			if localVersion == "Custom" {
 				doExtract = false
 			} else {
@@ -138,11 +139,19 @@ func extractAssetName(name string, useOfficialAssets bool) error {
 	}
 
 	if f, err := asset.Open(apkPrefix + name + ".xz"); err == nil {
-		extractXz(f)
-	} else if f, err := asset.Open("yacd.zip"); err == nil {
-		os.RemoveAll(dstName)
-		extracZip(f, internalAssetsPath)
-		m, err := filepath.Glob(internalAssetsPath + "/Yacd-*")
+		if err := extractXz(f); err != nil {
+			return err
+		}
+	} else if name == yacdDstFolder {
+		f, err := asset.Open("yacd.zip")
+		if err != nil {
+			return fmt.Errorf("open yacd.zip: %w", err)
+		}
+		_ = os.RemoveAll(dstName)
+		if err := extracZip(f, internalAssetsPath); err != nil {
+			return err
+		}
+		m, err := filepath.Glob(filepath.Join(internalAssetsPath, "Yacd-*"))
 		if err != nil {
 			return fmt.Errorf("glob Yacd: %v", err)
 		}
@@ -153,7 +162,6 @@ func extractAssetName(name string, useOfficialAssets bool) error {
 		if err != nil {
 			return fmt.Errorf("rename Yacd: %v", err)
 		}
-
 	} // TODO normal file
 
 	o, err := os.Create(dir + version)

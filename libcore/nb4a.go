@@ -72,10 +72,12 @@ func InitCore(process, cachePath, internalAssets, externalAssets string,
 		defer device.DeferPanicToError("InitCore-go", func(err error) { log.Println(err) })
 		device.GoDebug(process)
 
-		// certs
-		pem, err := os.ReadFile(externalAssetsPath + "ca.pem")
-		if err == nil {
-			updateRootCACerts(pem)
+		// Load optional user CA strictly from app-private internal storage (never shared external storage).
+		if internalAssetsPath != "" {
+			pem, err := os.ReadFile(filepath.Join(internalAssetsPath, "ca.pem"))
+			if err == nil {
+				updateRootCACerts(pem)
+			}
 		}
 
 		// bg
