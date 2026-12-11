@@ -12,7 +12,7 @@ import io.nekohasekai.sagernet.R
 
 class MTUPreference
 @JvmOverloads constructor(
-    context: Context, attrs: AttributeSet? = null, defStyle: Int = R.attr.dropdownPreferenceStyle
+    context: Context, attrs: AttributeSet? = null, defStyle: Int = androidx.preference.R.attr.dropdownPreferenceStyle
 ) : ListPreference(context, attrs, defStyle, 0) {
 
     init {
@@ -34,9 +34,12 @@ class MTUPreference
             MaterialAlertDialogBuilder(context).setTitle("MTU")
                 .setView(view)
                 .setPositiveButton(android.R.string.ok) { _, _ ->
-                    val mtu = view.text.toString().toInt()
+                    val mtu = view.text.toString().trim().toIntOrNull() ?: return@setPositiveButton
                     if (mtu < 1000 || mtu > 10000) return@setPositiveButton
-                    value = mtu.toString()
+                    val mtuStr = mtu.toString()
+                    if (callChangeListener(mtuStr)) {
+                        value = mtuStr
+                    }
                 }
                 .setNegativeButton(android.R.string.cancel, null)
                 .show()

@@ -6,12 +6,13 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
 import android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SYSTEM_EXEMPTED
 import android.os.Build
 import android.text.format.Formatter
-import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import io.nekohasekai.sagernet.Action
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.SagerNet
@@ -19,9 +20,9 @@ import io.nekohasekai.sagernet.aidl.SpeedDisplayData
 import io.nekohasekai.sagernet.database.DataStore
 import io.nekohasekai.sagernet.database.ProxyEntity
 import io.nekohasekai.sagernet.database.SagerDatabase
+import io.nekohasekai.sagernet.ktx.Logs
 import io.nekohasekai.sagernet.ktx.app
 import io.nekohasekai.sagernet.ktx.getColorAttr
-import io.nekohasekai.sagernet.ktx.runOnMainDispatcher
 import io.nekohasekai.sagernet.ui.SwitchActivity
 import io.nekohasekai.sagernet.utils.Theme
 import kotlinx.coroutines.sync.Mutex
@@ -53,7 +54,11 @@ class ServiceNotification(
         }
     }
 
-    var listenPostSpeed = true
+    var listenPostSpeed = SagerNet.power.isInteractive
+    private var receiverRegistered = false
+    private val notifyLock = Any()
+    @Volatile
+    private var destroyed = false
 
     suspend fun postNotificationSpeedUpdate(stats: SpeedDisplayData) {
         useBuilder {
@@ -135,87 +140,134 @@ class ServiceNotification(
 
         Theme.apply(app)
         Theme.apply(service)
-        builder.color = service.getColorAttr(R.attr.colorPrimary)
+        builder.color = service.getColorAttr(androidx.appcompat.R.attr.colorPrimary)
+        builder.setOngoing(true)
 
-        service.registerReceiver(this, IntentFilter().apply {
-            addAction(Intent.ACTION_SCREEN_ON)
-            addAction(Intent.ACTION_SCREEN_OFF)
-        })
+        SagerNet.updateNotificationChannels()
+        addActionsSync(builder)
+        showSync()
 
-        runOnMainDispatcher {
-            updateActions()
-            show()
-        }
+        ContextCompat.registerReceiver(
+            service,
+            this,
+            IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_SCREEN_OFF)
+            },
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+        receiverRegistered = true
+    }
+
+    private fun addActionsSync(target: NotificationCompat.Builder) {
+        service as Context
+        target.clearActions()
+
+        val closeAction = NotificationCompat.Action.Builder(
+            0, service.getText(R.string.stop), PendingIntent.getBroadcast(
+                service, 0, Intent(Action.CLOSE).setPackage(service.packageName), flags
+            )
+        ).setShowsUserInterface(false).build()
+        target.addAction(closeAction)
+
+        val switchAction = NotificationCompat.Action.Builder(
+            0, service.getString(R.string.action_switch), PendingIntent.getActivity(
+                service, 0, Intent(service, SwitchActivity::class.java), flags
+            )
+        ).setShowsUserInterface(true).build()
+        target.addAction(switchAction)
+
+        val resetUpstreamAction = NotificationCompat.Action.Builder(
+            0, service.getString(R.string.reset_connections),
+            PendingIntent.getBroadcast(
+                service, 0,
+                Intent(Action.RESET_UPSTREAM_CONNECTIONS).setPackage(service.packageName),
+                flags
+            )
+        ).setShowsUserInterface(false).build()
+        target.addAction(resetUpstreamAction)
     }
 
     private suspend fun updateActions() {
-        service as Context
-        useBuilder {
-            it.clearActions()
-
-            val closeAction = NotificationCompat.Action.Builder(
-                0, service.getText(R.string.stop), PendingIntent.getBroadcast(
-                    service, 0, Intent(Action.CLOSE).setPackage(service.packageName), flags
-                )
-            ).setShowsUserInterface(false).build()
-            it.addAction(closeAction)
-
-            val switchAction = NotificationCompat.Action.Builder(
-                0, service.getString(R.string.action_switch), PendingIntent.getActivity(
-                    service, 0, Intent(service, SwitchActivity::class.java), flags
-                )
-            ).setShowsUserInterface(false).build()
-            it.addAction(switchAction)
-
-            val resetUpstreamAction = NotificationCompat.Action.Builder(
-                0, service.getString(R.string.reset_connections),
-                PendingIntent.getBroadcast(
-                    service, 0, Intent(Action.RESET_UPSTREAM_CONNECTIONS), flags
-                )
-            ).setShowsUserInterface(false).build()
-            it.addAction(resetUpstreamAction)
-        }
+        useBuilder { addActionsSync(it) }
     }
 
     override fun onReceive(context: Context, intent: Intent) {
+        val interactive = intent.action == Intent.ACTION_SCREEN_ON
         if (service.data.state == BaseService.State.Connected) {
-            listenPostSpeed = intent.action == Intent.ACTION_SCREEN_ON
+            listenPostSpeed = interactive
+        }
+        service.data.proxy?.looper?.onScreenInteractiveChanged(interactive)
+    }
+
+    private fun showSync() {
+        val androidService = service as Service
+        val notification = builder.build()
+        if (Build.VERSION.SDK_INT >= 34) {
+            if (service is ProxyService) {
+                androidService.startForeground(
+                    notificationId,
+                    notification,
+                    FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                )
+            } else {
+                val hasVpnConsent = android.net.VpnService.prepare(androidService) == null
+                if (!hasVpnConsent) {
+                    androidService.startForeground(
+                        notificationId,
+                        notification,
+                        FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                    )
+                } else {
+                    try {
+                        androidService.startForeground(
+                            notificationId,
+                            notification,
+                            FOREGROUND_SERVICE_TYPE_SYSTEM_EXEMPTED
+                        )
+                    } catch (e: SecurityException) {
+                        Logs.w(e)
+                        androidService.startForeground(
+                            notificationId,
+                            notification,
+                            FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                        )
+                    }
+                }
+            }
+        } else {
+            androidService.startForeground(notificationId, notification)
         }
     }
 
-
-    private suspend fun show() =
-        useBuilder {
+    private suspend fun update() = useBuilder {
+        val notification = it.build()
+        synchronized(notifyLock) {
+            if (destroyed) return@useBuilder
             try {
-                if (Build.VERSION.SDK_INT >= 34) {
-                    (service as Service).startForeground(
-                        notificationId,
-                        it.build(),
-                        FOREGROUND_SERVICE_TYPE_SYSTEM_EXEMPTED
-                    )
-                } else {
-                    (service as Service).startForeground(notificationId, it.build())
-                }
-            } catch (e: Exception) {
-                Toast.makeText(
-                    SagerNet.application,
-                    "startForeground: $e",
-                    Toast.LENGTH_LONG
-                ).show()
+                NotificationManagerCompat.from(service as Service).notify(notificationId, notification)
+            } catch (e: SecurityException) {
+                Logs.w(e)
             }
         }
-
-    private suspend fun update() = useBuilder {
-        NotificationManagerCompat.from(service as Service).notify(notificationId, it.build())
     }
 
     fun destroy() {
         listenPostSpeed = false
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            (service as Service).stopForeground(Service.STOP_FOREGROUND_REMOVE)
-        } else {
-            (service as Service).stopForeground(true)
+        val androidService = service as Service
+        synchronized(notifyLock) {
+            if (destroyed) return
+            destroyed = true
+            runCatching {
+                androidService.stopForeground(Service.STOP_FOREGROUND_REMOVE)
+            }
+            runCatching {
+                NotificationManagerCompat.from(androidService).cancel(notificationId)
+            }
         }
-        service.unregisterReceiver(this)
+        if (receiverRegistered) {
+            receiverRegistered = false
+            runCatching { (service as Context).unregisterReceiver(this) }
+        }
     }
 }

@@ -28,9 +28,11 @@ import org.ini4j.Ini
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
-import org.yaml.snakeyaml.TypeDescription
+import org.yaml.snakeyaml.LoaderOptions
 import org.yaml.snakeyaml.Yaml
+import org.yaml.snakeyaml.constructor.SafeConstructor
 import org.yaml.snakeyaml.error.YAMLException
+import org.yaml.snakeyaml.nodes.Tag
 import java.io.StringReader
 import androidx.core.net.toUri
 
@@ -55,10 +57,14 @@ object RawUpdater : GroupUpdater() {
             proxies = contentText?.let { parseRaw(contentText) }
                 ?: error(app.getString(R.string.no_proxies_found_in_subscription))
         } else {
-
+            io.nekohasekai.sagernet.SagerNet.ensureCoreInitialized()
             val response = Libcore.newHttpClient().apply {
-                trySocks5(DataStore.mixedPort)
-                tryH3Direct()
+                if (subscription.updateWhenConnectedOnly && (!byUser || DataStore.serviceState.connected)) {
+                    strictSocks5(DataStore.mixedPort)
+                } else {
+                    trySocks5(DataStore.mixedPort)
+                    tryH3Direct()
+                }
                 when (DataStore.appTLSVersion) {
                     "1.3" -> restrictedTLS()
                 }
@@ -75,7 +81,7 @@ object RawUpdater : GroupUpdater() {
             subscription.subscriptionUserinfo =
                 Util.getStringBox(response.getHeader("Subscription-Userinfo"))
 
-            // 修改默认名字
+            // Update default subscription group name from Content-Disposition header
             if (proxyGroup.name?.startsWith("Subscription #") == true) {
                 var remoteName = Util.getStringBox(response.getHeader("content-disposition"))
                 if (remoteName.isNotBlank()) {
@@ -150,6 +156,7 @@ object RawUpdater : GroupUpdater() {
         Logs.d("toDelete profiles: ${toDelete.size}")
         Logs.d("toReplace profiles: ${toReplace.size}")
 
+        val toInsert = ArrayList<ProxyEntity>()
         val toUpdate = ArrayList<ProxyEntity>()
         val added = mutableListOf<String>()
         val updated = mutableMapOf<String, String>()
@@ -161,13 +168,14 @@ object RawUpdater : GroupUpdater() {
             if (toReplace.contains(name)) {
                 val entity = toReplace[name]!!
                 val existsBean = entity.requireBean()
-                // 更新订阅，保留自定义覆写设置
+                // Preserve custom override settings when updating subscription
                 bean.customOutboundJson = existsBean.customOutboundJson
                 bean.customConfigJson = existsBean.customConfigJson
                 when {
                     existsBean != bean -> {
                         changed++
                         entity.putBean(bean)
+                        entity.userOrder = userOrder
                         toUpdate.add(entity)
                         updated[entity.displayName()] = name
 
@@ -176,8 +184,8 @@ object RawUpdater : GroupUpdater() {
 
                     entity.userOrder != userOrder -> {
                         entity.putBean(bean)
-                        toUpdate.add(entity)
                         entity.userOrder = userOrder
+                        toUpdate.add(entity)
 
                         Logs.d("Reordered profile: $name")
                     }
@@ -188,24 +196,33 @@ object RawUpdater : GroupUpdater() {
                 }
             } else {
                 changed++
-                SagerDatabase.proxyDao.addProxy(
+                toInsert.add(
                     ProxyEntity(
                         groupId = proxyGroup.id, userOrder = userOrder
                     ).apply {
                         putBean(bean)
-                    })
+                    }
+                )
                 added.add(name)
                 Logs.d("Inserted profile: $name")
             }
             userOrder++
         }
 
-        SagerDatabase.proxyDao.updateProxy(toUpdate).also {
-            Logs.d("Updated profiles: $it")
-        }
-
-        SagerDatabase.proxyDao.deleteProxy(toDelete).also {
-            Logs.d("Deleted profiles: $it")
+        SagerDatabase.instance.runInTransaction {
+            if (toInsert.isNotEmpty()) {
+                SagerDatabase.proxyDao.insert(toInsert)
+            }
+            if (toUpdate.isNotEmpty()) {
+                SagerDatabase.proxyDao.updateProxy(toUpdate).also {
+                    Logs.d("Updated profiles: $it")
+                }
+            }
+            if (toDelete.isNotEmpty()) {
+                SagerDatabase.proxyDao.deleteProxy(toDelete).also {
+                    Logs.d("Deleted profiles: $it")
+                }
+            }
         }
 
         val existCount = SagerDatabase.proxyDao.countByGroup(proxyGroup.id).toInt()
@@ -234,9 +251,9 @@ object RawUpdater : GroupUpdater() {
 
             try {
 
-                val yaml = Yaml().apply {
-                    addTypeDescription(TypeDescription(String::class.java, "str"))
-                }.loadAs(text, Map::class.java)
+                val yaml = parseClashYaml(text) ?: error(
+                    app.getString(R.string.no_proxies_found_in_file)
+                )
 
                 val globalClientFingerprint = yaml["global-client-fingerprint"]?.toString() ?: ""
 
@@ -286,7 +303,7 @@ object RawUpdater : GroupUpdater() {
                                         ssPlugin.apply {
                                             add("v2ray-plugin")
                                             add("mode=" + (opts["mode"]?.toString() ?: ""))
-                                            if (opts["mode"]?.toString() == "true") add("tls")
+                                            if (opts["tls"]?.toString() == "true") add("tls")
                                             add("host=" + (opts["host"]?.toString() ?: ""))
                                             add("path=" + (opts["path"]?.toString() ?: ""))
                                             if (opts["mux"]?.toString() == "true") add("mux=8")
@@ -647,10 +664,10 @@ object RawUpdater : GroupUpdater() {
                                 }
                             }
                             if (ip.isNotBlank()) {
-                                bean.serverAddress = ip
                                 if (bean.sni.isNullOrBlank() && !bean.serverAddress.isNullOrBlank() && !bean.serverAddress.isIpAddress()) {
                                     bean.sni = bean.serverAddress
                                 }
+                                bean.serverAddress = ip
                             }
                             proxies.add(bean)
                         }
@@ -805,6 +822,25 @@ object RawUpdater : GroupUpdater() {
 
         proxies.forEach { it.initializeDefaultValues() }
         return proxies
+    }
+
+    internal fun parseClashYaml(text: String): Map<*, *>? {
+        val loaderOptions = LoaderOptions().apply {
+            maxAliasesForCollections = 50
+            nestingDepthLimit = 50
+            codePointLimit = 5 * 1024 * 1024
+            allowRecursiveKeys = false
+        }
+        val safeConstructor = object : SafeConstructor(loaderOptions) {
+            init {
+                val strConstruct = yamlConstructors[Tag.STR]
+                if (strConstruct != null) {
+                    yamlConstructors[Tag("str")] = strConstruct
+                    yamlConstructors[Tag("!str")] = strConstruct
+                }
+            }
+        }
+        return Yaml(safeConstructor).load<Any?>(text) as? Map<*, *>
     }
 
 }

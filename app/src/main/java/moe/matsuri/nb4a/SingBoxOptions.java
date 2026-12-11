@@ -3,15 +3,15 @@ package moe.matsuri.nb4a;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonElement;
-import com.google.gson.JsonSerializationContext;
-import com.google.gson.JsonSerializer;
 import com.google.gson.ToNumberPolicy;
 import com.google.gson.TypeAdapter;
 import com.google.gson.TypeAdapterFactory;
 import com.google.gson.annotations.SerializedName;
 import com.google.gson.reflect.TypeToken;
+import com.google.gson.stream.JsonReader;
+import com.google.gson.stream.JsonWriter;
 
-import java.lang.reflect.Type;
+import java.io.IOException;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -22,8 +22,10 @@ public class SingBoxOptions {
 
     // base
 
+    private static final TypeAdapterFactory SINGBOX_OPTION_FACTORY = new SingBoxOptionTypeAdapterFactory();
+
     private static final Gson gsonSingbox = new GsonBuilder()
-            .registerTypeHierarchyAdapter(SingBoxOption.class, new SingBoxOptionSerializer())
+            .registerTypeAdapterFactory(SINGBOX_OPTION_FACTORY)
             .setPrettyPrinting()
             .setNumberToNumberStrategy(ToNumberPolicy.LONG_OR_DOUBLE)
             .setObjectToNumberStrategy(ToNumberPolicy.LONG_OR_DOUBLE)
@@ -33,7 +35,7 @@ public class SingBoxOptions {
 
     public static class SingBoxOption {
 
-        public transient Map<String, Object> _hack_config_map; // 仍然用普通json方式合并，所以Object内不要使用 _hack
+        public transient Map<String, Object> _hack_config_map; // Merged via standard JSON, so do not use _hack inside nested objects
 
         public transient String _hack_custom_config;
 
@@ -65,33 +67,62 @@ public class SingBoxOptions {
         }
     }
 
-    // 自定义序列化器
-    public static class SingBoxOptionSerializer implements JsonSerializer<SingBoxOption> {
+    // Custom TypeAdapterFactory registered directly with Gson so getDelegateAdapter(this, type)
+    // skips this factory cleanly (Gson 2.11+ recurses infinitely when skipPast is unregistered).
+    public static class SingBoxOptionTypeAdapterFactory implements TypeAdapterFactory {
         @Override
-        public JsonElement serialize(SingBoxOption src, Type typeOfSrc, JsonSerializationContext context) {
-            // 拿到原始的 delegate（默认序列化器）
-            TypeAdapter<?> delegate = gsonSingbox.getDelegateAdapter(
-                    new TypeAdapterFactory() {
-                        @Override
-                        public <T> TypeAdapter<T> create(Gson gson, TypeToken<T> type) {
-                            return null; // 返回 null，表示只作为“跳过当前自定义”的 marker
+        @SuppressWarnings("unchecked")
+        public <T> TypeAdapter<T> create(Gson gson, TypeToken<T> type) {
+            final Class<?> rawType = type.getRawType();
+            if (!SingBoxOption.class.isAssignableFrom(rawType)) {
+                return null;
+            }
+            final TypeAdapter<T> delegate = gson.getDelegateAdapter(this, type);
+            final TypeAdapter<JsonElement> elementAdapter = gson.getAdapter(JsonElement.class);
+
+            return new TypeAdapter<T>() {
+                @Override
+                public void write(JsonWriter out, T value) throws IOException {
+                    if (value == null) {
+                        out.nullValue();
+                        return;
+                    }
+                    if (value.getClass() != rawType) {
+                        ((TypeAdapter<Object>) gson.getAdapter(value.getClass())).write(out, value);
+                        return;
+                    }
+                    SingBoxOption src = (SingBoxOption) value;
+                    boolean hasMapOverrides = src._hack_config_map != null && !src._hack_config_map.isEmpty();
+                    boolean hasJsonOverrides = src._hack_custom_config != null && !src._hack_custom_config.trim().isEmpty();
+                    boolean isCustom = src instanceof CustomSingBoxOption;
+                    if (!isCustom && !hasMapOverrides && !hasJsonOverrides) {
+                        delegate.write(out, value);
+                        return;
+                    }
+                    Map<String, Object> map;
+                    if (isCustom) {
+                        map = ((CustomSingBoxOption) src).getBasicMap();
+                    } else {
+                        JsonElement tree = delegate.toJsonTree(value);
+                        map = gson.fromJson(tree, Map.class);
+                        if (map == null) {
+                            map = new HashMap<>();
                         }
-                    },
-                    TypeToken.get(src.getClass())
-            );
-            Map<String, Object> map;
-            if (src instanceof CustomSingBoxOption) {
-                map = ((CustomSingBoxOption) src).getBasicMap();
-            } else {
-                map = gsonSingbox.fromJson(((TypeAdapter<SingBoxOption>) delegate).toJson(src), Map.class);
-            }
-            if (src._hack_config_map != null && !src._hack_config_map.isEmpty()) {
-                Util.INSTANCE.mergeMap(map, src._hack_config_map);
-            }
-            if (src._hack_custom_config != null && !src._hack_custom_config.isBlank()) {
-                Util.INSTANCE.mergeJSON(map, src._hack_custom_config);
-            }
-            return gsonSingbox.toJsonTree(map);
+                    }
+                    if (hasMapOverrides) {
+                        Util.INSTANCE.mergeMap(map, src._hack_config_map);
+                    }
+                    if (hasJsonOverrides) {
+                        Util.INSTANCE.mergeJSON(map, src._hack_custom_config);
+                    }
+                    elementAdapter.write(out, gson.toJsonTree(map));
+                }
+
+                @Override
+                public T read(JsonReader in) throws IOException {
+                    return delegate.read(in);
+                }
+            };
         }
     }
 
@@ -110,6 +141,8 @@ public class SingBoxOptions {
         public NTPOptions ntp;
 
         public List<Inbound> inbounds;
+
+        public List<SingBoxOption> endpoints;
 
         public List<SingBoxOption> outbounds;
 
@@ -329,7 +362,24 @@ public class SingBoxOptions {
 
     public static class DNSServerOptions extends SingBoxOption {
 
+        public String type;
+
         public String tag;
+
+        public String server;
+
+        public Integer server_port;
+
+        public String path;
+
+        public Object domain_resolver;
+
+        public String inet4_range;
+
+        public String inet6_range;
+
+        @SerializedName("interface")
+        public String interface_;
 
         public String address;
 
@@ -1063,6 +1113,8 @@ public class SingBoxOptions {
 
         public Integer default_mark;
 
+        public Object default_domain_resolver;
+
     }
 
 
@@ -1240,6 +1292,10 @@ public class SingBoxOptions {
         public String clash_mode;
 
         public Boolean invert;
+
+        public String action;
+
+        public String rcode;
 
         public String server;
 
@@ -2304,6 +2360,9 @@ public class SingBoxOptions {
         public Integer mtu;
 
         // Generate note: Listable
+        public List<String> address;
+
+        // Generate note: Listable
         public List<String> inet4_address;
 
         // Generate note: Listable
@@ -2802,6 +2861,9 @@ public class SingBoxOptions {
         public String interface_name;
 
         public Integer mtu;
+
+        // Generate note: Listable
+        public List<String> address;
 
         // Generate note: Listable
         public List<String> inet4_address;
@@ -4454,6 +4516,8 @@ public class SingBoxOptions {
 
         public String action;
 
+        public String strategy;
+
         public String outbound;
 
     }
@@ -4528,11 +4592,55 @@ public class SingBoxOptions {
 
         public Boolean invert;
 
+        public String action;
+
+        public String rcode;
+
         public String server;
 
         public Boolean disable_cache;
 
         public Integer rewrite_ttl;
+
+    }
+
+    public static class Endpoint_WireGuardPeer extends SingBoxOption {
+
+        public String address;
+
+        public Integer port;
+
+        public String public_key;
+
+        public String pre_shared_key;
+
+        public List<String> allowed_ips;
+
+        public Integer persistent_keepalive_interval;
+
+        public List<Integer> reserved;
+
+    }
+
+    public static class Endpoint_WireGuardOptions extends SingBoxOption {
+
+        public String type;
+
+        public String tag;
+
+        public Boolean system;
+
+        public String name;
+
+        public Integer mtu;
+
+        public List<String> address;
+
+        public String private_key;
+
+        public Integer listen_port;
+
+        public List<Endpoint_WireGuardPeer> peers;
 
     }
 
@@ -4588,7 +4696,7 @@ public class SingBoxOptions {
 
     }
 
-    // sing-box Options 生成器已经坏了，以下是从 husi 抄的
+    // sing-box Options generator is broken; the definitions below were adapted from husi
 
     public static class Outbound_AnyTLSOptions extends Outbound {
 

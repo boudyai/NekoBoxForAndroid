@@ -105,7 +105,10 @@ class AboutFragment : ToolbarFragment(R.layout.layout_about) {
                             MaterialAboutActionItem.Builder()
                                 .icon(R.drawable.ic_baseline_layers_24)
                                 .text(getString(R.string.version_x, "sing-box"))
-                                .subText(Libcore.versionBox())
+                                .subText(run {
+                                    SagerNet.ensureCoreInitialized()
+                                    Libcore.versionBox()
+                                })
                                 .setOnClickAction { }
                                 .build())
                         .addItem(
@@ -206,7 +209,7 @@ class AboutFragment : ToolbarFragment(R.layout.layout_about) {
         override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
             super.onViewCreated(view, savedInstanceState)
 
-            view.findViewById<RecyclerView>(R.id.mal_recyclerview).apply {
+            view.findViewById<RecyclerView>(com.danielstone.materialaboutlibrary.R.id.mal_recyclerview).apply {
                 overScrollMode = RecyclerView.OVER_SCROLL_NEVER
             }
         }
@@ -214,6 +217,7 @@ class AboutFragment : ToolbarFragment(R.layout.layout_about) {
         fun checkUpdate(checkPreview: Boolean) {
             runOnIoDispatcher {
                 try {
+                    SagerNet.ensureCoreInitialized()
                     val client = Libcore.newHttpClient().apply {
                         modernTLS()
                         trySocks5(DataStore.mixedPort)

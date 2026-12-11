@@ -6,6 +6,7 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Build.VERSION_CODES
 import androidx.annotation.RequiresApi
+import io.nekohasekai.sagernet.Key
 import io.nekohasekai.sagernet.SagerNet
 import io.nekohasekai.sagernet.bg.ServiceNotification
 import io.nekohasekai.sagernet.database.DataStore
@@ -24,7 +25,14 @@ class NativeInterface : BoxPlatformInterface, NB4AInterface {
     //  libbox interface
 
     override fun autoDetectInterfaceControl(fd: Int) {
-        DataStore.vpnService?.protect(fd)
+        val vpn = DataStore.vpnService
+        if (vpn != null) {
+            if (!vpn.protect(fd)) {
+                throw IllegalStateException("VpnService.protect($fd) failed")
+            }
+        } else if (DataStore.serviceMode == Key.MODE_VPN) {
+            throw IllegalStateException("VpnService is not running while in VPN mode")
+        }
     }
 
     override fun openTun(singTunOptionsJson: String, tunPlatformOptionsJson: String): Long {
@@ -68,12 +76,13 @@ class NativeInterface : BoxPlatformInterface, NB4AInterface {
     }
 
     // TODO: 'getter for connectionInfo: WifiInfo!' is deprecated
-    override fun wifiState(): String {
+    override fun wifiState(): String = runCatching {
         val wifiManager =
-            app.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
-        val connectionInfo = wifiManager.connectionInfo
-        return "${connectionInfo.ssid},${connectionInfo.bssid}"
-    }
+            app.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                ?: return@runCatching ""
+        val connectionInfo = wifiManager.connectionInfo ?: return@runCatching ""
+        "${connectionInfo.ssid.orEmpty()},${connectionInfo.bssid.orEmpty()}"
+    }.getOrDefault("")
 
     // nb4a interface
 

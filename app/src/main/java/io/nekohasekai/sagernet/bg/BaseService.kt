@@ -6,6 +6,8 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.*
 import android.widget.Toast
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import io.nekohasekai.sagernet.Action
 import io.nekohasekai.sagernet.BootReceiver
 import io.nekohasekai.sagernet.R
@@ -25,6 +27,7 @@ import libcore.Libcore
 import moe.matsuri.nb4a.Protocols
 import moe.matsuri.nb4a.utils.Util
 import java.net.UnknownHostException
+import java.util.concurrent.ConcurrentHashMap
 
 class BaseService {
 
@@ -53,7 +56,8 @@ class BaseService {
                 // Action.SWITCH_WAKE_LOCK -> runOnDefaultDispatcher { service.switchWakeLock() }
                 PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED -> {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                        if (SagerNet.power.isDeviceIdleMode) {
+                        val idle = SagerNet.power.isDeviceIdleMode
+                        if (idle) {
                             proxy?.box?.sleep()
                         } else {
                             proxy?.box?.wake()
@@ -61,6 +65,7 @@ class BaseService {
                                 Libcore.resetAllConnections(true)
                             }
                         }
+                        proxy?.looper?.onDozeChanged(idle)
                     }
                 }
 
@@ -91,13 +96,24 @@ class BaseService {
 
     class Binder(private var data: Data? = null) : ISagerNetService.Stub(), CoroutineScope,
         AutoCloseable {
+        private fun notifyForegroundUiChanged() {
+            val hasForeground = callbackIdMap.containsValue(
+                SagerConnection.CONNECTION_ID_MAIN_ACTIVITY_FOREGROUND
+            )
+            data?.proxy?.looper?.onUiForegroundChanged(hasForeground)
+        }
+
         private val callbacks = object : RemoteCallbackList<ISagerNetServiceCallback>() {
             override fun onCallbackDied(callback: ISagerNetServiceCallback?, cookie: Any?) {
+                if (callback != null) {
+                    callbackIdMap.remove(callback.asBinder())
+                    notifyForegroundUiChanged()
+                }
                 super.onCallbackDied(callback, cookie)
             }
         }
 
-        val callbackIdMap = mutableMapOf<ISagerNetServiceCallback, Int>()
+        val callbackIdMap = ConcurrentHashMap<IBinder, Int>()
 
         override val coroutineContext = Dispatchers.Main.immediate + Job()
 
@@ -109,10 +125,15 @@ class BaseService {
                 Runtime.getRuntime().exit(0)
                 return
             }
-            if (!callbackIdMap.contains(cb)) {
+            val key = cb.asBinder()
+            if (callbackIdMap.put(key, id) == null) {
                 callbacks.register(cb)
             }
-            callbackIdMap[cb] = id
+            if (id == SagerConnection.CONNECTION_ID_MAIN_ACTIVITY_FOREGROUND) {
+                data?.proxy?.looper?.onForegroundUiAttached()
+            } else {
+                notifyForegroundUiChanged()
+            }
         }
 
         private val broadcastMutex = Mutex()
@@ -135,8 +156,9 @@ class BaseService {
         }
 
         override fun unregisterCallback(cb: ISagerNetServiceCallback) {
-            callbackIdMap.remove(cb)
+            callbackIdMap.remove(cb.asBinder())
             callbacks.unregister(cb)
+            notifyForegroundUiChanged()
         }
 
         override fun urlTest(): Int {
@@ -163,6 +185,7 @@ class BaseService {
         }
 
         override fun close() {
+            callbackIdMap.clear()
             callbacks.kill()
             cancel()
             data = null
@@ -178,8 +201,10 @@ class BaseService {
             if (intent.action == Action.SERVICE) data.binder else null
 
         fun reload() {
+            DataStore.configurationStore.invalidateCache()
             if (DataStore.selectedProxy == 0L) {
                 stopRunner(false, (this as Context).getString(R.string.profile_empty))
+                return
             }
             if (canReloadSelector()) {
                 val ent = SagerDatabase.proxyDao.getById(DataStore.selectedProxy)
@@ -221,14 +246,14 @@ class BaseService {
             else startService(Intent(this, javaClass))
         }
 
-        fun killProcesses() {
-            data.proxy?.close()
+        suspend fun killProcesses() {
+            data.proxy?.closeAsync()
             wakeLock?.apply {
-                release()
+                if (isHeld) release()
                 wakeLock = null
             }
-            runOnDefaultDispatcher {
-                DefaultNetworkListener.stop(this)
+            withContext(Dispatchers.IO) {
+                DefaultNetworkListener.stop(this@Interface)
             }
         }
 
@@ -250,13 +275,19 @@ class BaseService {
                     killProcesses()
                     val data = data
                     if (data.closeReceiverRegistered) {
-                        unregisterReceiver(data.receiver)
+                        runCatching { unregisterReceiver(data.receiver) }
                         data.closeReceiverRegistered = false
                     }
                     data.proxy = null
                 }
 
                 // change the state
+                data.notification?.destroy()
+                data.notification = null
+                runCatching {
+                    NotificationManagerCompat.from(this@Interface as Service)
+                        .cancel(ServiceNotification.notificationId)
+                }
                 data.changeState(State.Stopped, msg)
                 // stop the service if nothing has bound to it
                 if (restart) startRunner() else {
@@ -311,14 +342,28 @@ class BaseService {
 
         fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
             DataStore.baseService = this
+            DataStore.configurationStore.invalidateCache()
 
             val data = data
-            if (data.state != State.Stopped) return Service.START_NOT_STICKY
+            if (data.state != State.Stopped) {
+                if (data.notification == null) {
+                    runCatching { data.notification = createNotification("") }
+                }
+                return Service.START_NOT_STICKY
+            }
             val profile = SagerDatabase.proxyDao.getById(DataStore.selectedProxy)
             this as Context
             if (profile == null) { // gracefully shutdown: https://stackoverflow.com/q/47337857/2245107
-                data.notification = createNotification("")
+                runCatching { data.notification = createNotification("") }
                 stopRunner(false, getString(R.string.profile_empty))
+                return Service.START_NOT_STICKY
+            }
+
+            try {
+                data.notification = createNotification(ServiceNotification.genTitle(profile))
+            } catch (e: Exception) {
+                Logs.w(e)
+                stopRunner(false, "${getString(R.string.service_failed)}: ${e.readableMessage}")
                 return Service.START_NOT_STICKY
             }
 
@@ -336,30 +381,20 @@ class BaseService {
                     }
                     addAction(Action.RESET_UPSTREAM_CONNECTIONS)
                 }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    registerReceiver(
-                        data.receiver,
-                        filter,
-                        "$packageName.SERVICE",
-                        null,
-                        Context.RECEIVER_EXPORTED
-                    )
-                } else {
-                    registerReceiver(
-                        data.receiver,
-                        filter,
-                        "$packageName.SERVICE",
-                        null
-                    )
-                }
+                ContextCompat.registerReceiver(
+                    this,
+                    data.receiver,
+                    filter,
+                    "$packageName.SERVICE",
+                    null,
+                    ContextCompat.RECEIVER_EXPORTED
+                )
                 data.closeReceiverRegistered = true
             }
 
             data.changeState(State.Connecting)
-            runOnMainDispatcher {
+            data.connectingJob = runOnMainDispatcher {
                 try {
-                    data.notification = createNotification(ServiceNotification.genTitle(profile))
-
                     Executable.killAll()    // clean up old processes
                     preInit()
                     proxy.init()

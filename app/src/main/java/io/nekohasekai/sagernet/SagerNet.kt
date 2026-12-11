@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.app.*
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
@@ -51,12 +52,16 @@ class SagerNet : Application(),
     private val isMainProcess = process == BuildConfig.APPLICATION_ID
     val isBgProcess = process.endsWith(":bg")
 
-    override fun onCreate() {
-        super.onCreate()
+    @Volatile
+    private var coreInitialized = false
+    private val coreInitLock = Any()
 
-        Thread.setDefaultUncaughtExceptionHandler(CrashHandler)
+    fun isCoreInitializedInternal(): Boolean = coreInitialized
 
-        if (isMainProcess || isBgProcess) {
+    fun ensureCoreInitializedInternal() {
+        if (coreInitialized) return
+        synchronized(coreInitLock) {
+            if (coreInitialized) return
             externalAssets.mkdirs()
             Seq.setContext(this)
             Libcore.initCore(
@@ -68,13 +73,37 @@ class SagerNet : Application(),
                 DataStore.logLevel > 0,
                 nativeInterface, nativeInterface, LocalResolverImpl
             )
+            coreInitialized = true
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+
+        Thread.setDefaultUncaughtExceptionHandler(CrashHandler)
+
+        if (isMainProcess || isBgProcess) {
+            updateNotificationChannels()
+
+            // Eagerly initialize Go core only in :bg (VPN/proxy service).
+            // In the UI process, defer Go runtime startup until an in-process Go call is needed
+            // to avoid running two concurrent Go runtimes (sysmon + GC + heap) during idle VPN use.
+            if (isBgProcess) {
+                ensureCoreInitializedInternal()
+            }
 
             // fix multi process issue in Android 9+
             JavaUtil.handleWebviewDir(this)
 
-            runOnDefaultDispatcher {
-                PackageCache.register()
-                cleanWebview()
+            if (isBgProcess) {
+                runOnDefaultDispatcher {
+                    PackageCache.register()
+                    cleanWebview()
+                }
+            } else {
+                runOnDefaultDispatcher {
+                    cleanWebview()
+                }
             }
         }
 
@@ -85,8 +114,6 @@ class SagerNet : Application(),
                 DefaultNetworkListener.start(this) {
                     underlyingNetwork = it
                 }
-
-                updateNotificationChannels()
             }
         }
 
@@ -108,22 +135,36 @@ class SagerNet : Application(),
         updateNotificationChannels()
     }
 
-    override fun getWorkManagerConfiguration(): WorkConfiguration {
-        return WorkConfiguration.Builder()
+    override val workManagerConfiguration: WorkConfiguration
+        get() = WorkConfiguration.Builder()
             .setDefaultProcessName("${BuildConfig.APPLICATION_ID}:bg")
             .build()
-    }
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
 
-        Libcore.forceGc()
+        if (coreInitialized && (
+                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+                    level == ComponentCallbacks2.TRIM_MEMORY_COMPLETE
+                )
+        ) {
+            Libcore.forceGc()
+        }
     }
 
     @SuppressLint("InlinedApi")
     companion object {
 
         lateinit var application: SagerNet
+
+        fun isCoreInitialized(): Boolean =
+            ::application.isInitialized && application.isCoreInitializedInternal()
+
+        fun ensureCoreInitialized() {
+            if (::application.isInitialized) {
+                application.ensureCoreInitializedInternal()
+            }
+        }
 
         val isTv by lazy {
             uiMode.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION

@@ -22,7 +22,7 @@ import kotlinx.coroutines.launch
 
 class StatsBar @JvmOverloads constructor(
     context: Context, attrs: AttributeSet? = null,
-    defStyleAttr: Int = R.attr.bottomAppBarStyle,
+    defStyleAttr: Int = com.google.android.material.R.attr.bottomAppBarStyle,
 ) : BottomAppBar(context, attrs, defStyleAttr) {
     private lateinit var statusText: TextView
     private lateinit var txText: TextView
@@ -108,18 +108,29 @@ class StatsBar @JvmOverloads constructor(
         }
     }
 
+    private var lastTxText: String? = null
+    private var lastRxText: String? = null
+
     @SuppressLint("SetTextI18n")
     fun updateSpeed(txRate: Long, rxRate: Long) {
-        txText.text = "▲  ${
+        val txFormatted = "▲  ${
             context.getString(
                 R.string.speed, Formatter.formatFileSize(context, txRate)
             )
         }"
-        rxText.text = "▼  ${
+        if (txFormatted != lastTxText) {
+            lastTxText = txFormatted
+            txText.text = txFormatted
+        }
+        val rxFormatted = "▼  ${
             context.getString(
                 R.string.speed, Formatter.formatFileSize(context, rxRate)
             )
         }"
+        if (rxFormatted != lastRxText) {
+            lastRxText = rxFormatted
+            rxText.text = rxFormatted
+        }
     }
 
     fun testConnection() {
@@ -146,7 +157,7 @@ class StatsBar @JvmOverloads constructor(
                 Logs.w(e.toString())
                 onMainDispatcher {
                     isEnabled = true
-                    setStatus(app.getText(R.string.connection_test_testing))
+                    setStatus(app.getText(R.string.connection_test_fail))
 
                     activity.snackbar(
                         app.getString(

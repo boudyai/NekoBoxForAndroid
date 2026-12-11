@@ -106,7 +106,6 @@ import moe.matsuri.nb4a.proxy.anytls.AnyTLSSettingsActivity
 import moe.matsuri.nb4a.proxy.config.ConfigSettingActivity
 import moe.matsuri.nb4a.proxy.shadowtls.ShadowTLSSettingsActivity
 import moe.matsuri.nb4a.ui.ConnectionTestNotification
-import okhttp3.internal.closeQuietly
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.UnknownHostException
@@ -143,11 +142,12 @@ class ConfigurationFragment @JvmOverloads constructor(
     }
 
     val updateSelectedCallback = object : ViewPager2.OnPageChangeCallback() {
-        override fun onPageScrolled(
-            position: Int, positionOffset: Float, positionOffsetPixels: Int
-        ) {
-            if (adapter.groupList.size > position) {
-                DataStore.selectedGroup = adapter.groupList[position].id
+        override fun onPageSelected(position: Int) {
+            if (position in adapter.groupList.indices) {
+                val id = adapter.groupList[position].id
+                if (DataStore.selectedGroup != id) {
+                    DataStore.selectedGroup = id
+                }
             }
         }
     }
@@ -304,7 +304,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                                 ?.let { pl -> proxies.addAll(pl) }
                             zip.closeEntry()
                         }
-                        zip.closeQuietly()
+                        runCatching { zip.close() }
                     } else {
                         val fileText =
                             requireContext().contentResolver.openInputStream(file)!!.use {
@@ -722,10 +722,10 @@ class ConfigurationFragment @JvmOverloads constructor(
                         var address = profile.requireBean().serverAddress
                         if (!address.isIpAddress()) {
                             try {
-                                SagerNet.underlyingNetwork!!.getAllByName(address).apply {
-                                    if (isNotEmpty()) {
-                                        address = this[0].hostAddress
-                                    }
+                                val resolved = SagerNet.underlyingNetwork?.getAllByName(address)
+                                    ?: java.net.InetAddress.getAllByName(address)
+                                if (resolved.isNotEmpty()) {
+                                    address = resolved[0].hostAddress
                                 }
                             } catch (ignored: UnknownHostException) {
                             }
@@ -758,7 +758,7 @@ class ConfigurationFragment @JvmOverloads constructor(
                                     profile.ping = (SystemClock.elapsedRealtime() - start).toInt()
                                     test.update(profile)
                                 } finally {
-                                    socket.closeQuietly()
+                                    runCatching { socket.close() }
                                 }
                             }
                         } catch (e: Exception) {

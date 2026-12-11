@@ -46,8 +46,11 @@ class AppListActivity : ThemedActivity() {
         private const val SWITCH = "switch"
 
         private val cachedApps
-            get() = PackageCache.installedPackages.toMutableMap().apply {
-                remove(BuildConfig.APPLICATION_ID)
+            get() = run {
+                PackageCache.awaitLoadSync()
+                PackageCache.installedPackages.toMutableMap().apply {
+                    remove(BuildConfig.APPLICATION_ID)
+                }
             }
     }
 

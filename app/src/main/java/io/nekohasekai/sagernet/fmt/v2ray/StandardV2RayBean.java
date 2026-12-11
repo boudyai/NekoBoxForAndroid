@@ -199,7 +199,7 @@ public abstract class StandardV2RayBean extends AbstractBean {
             case "grpc": {
                 path = input.readString();
                 if (version < 4) {
-                    // 解决老版本数据的读取问题
+                    // Handle compatibility with legacy serialized data
                     input.readString();
                     input.readString();
                 }
@@ -230,13 +230,13 @@ public abstract class StandardV2RayBean extends AbstractBean {
                 }
             }
         } else if (version == 0) {
-            // 从老版本升级上来但是 version == 0, 可能有 enableECH 也可能没有，需要做判断
-            int position = input.getByteBuffer().position(); // 当前位置
+            // Legacy version == 0 records may or may not contain enableECH; probe ahead to check
+            int position = input.getByteBuffer().position(); // Current buffer position
 
             boolean tmpEnableECH = input.readBoolean();
             int tmpPacketEncoding = input.readInt();
 
-            input.setPosition(position); // 读后归位
+            input.setPosition(position); // Rewind after probing
 
             if (tmpPacketEncoding != 1 && tmpPacketEncoding != 2) {
                 enableECH = tmpEnableECH;
@@ -245,7 +245,7 @@ public abstract class StandardV2RayBean extends AbstractBean {
                     input.readBoolean();
                     echConfig = input.readString();
                 }
-            } // 否则后一位就是 packetEncoding
+            } // Otherwise the next field is packetEncoding
         }
 
         packetEncoding = input.readInt();

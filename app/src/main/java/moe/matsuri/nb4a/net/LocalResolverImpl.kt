@@ -125,7 +125,7 @@ object LocalResolverImpl : LocalDNSTransport {
             }
         } else {
             runOnIoDispatcher {
-                // 老版本系统，继续用阻塞的 InetAddress
+                // Older Android versions: fall back to blocking InetAddress resolution
                 try {
                     val u = SagerNet.underlyingNetwork
                     val answer = try {

@@ -7,13 +7,14 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"strings"
+	"sync/atomic"
+	"time"
 	_ "unsafe"
 
 	"log"
 
 	"github.com/matsuridayo/libneko/neko_common"
 	"github.com/matsuridayo/libneko/neko_log"
-	"github.com/sagernet/sing-box/nekoutils"
 	"github.com/sagernet/sing-box/option"
 	"golang.org/x/sys/unix"
 )
@@ -29,7 +30,17 @@ func NekoLogClear() {
 	neko_log.LogWriter.Truncate()
 }
 
+var lastForceGcUnix atomic.Int64
+
 func ForceGc() {
+	now := time.Now().Unix()
+	prev := lastForceGcUnix.Load()
+	if now-prev < 15 {
+		return
+	}
+	if !lastForceGcUnix.CompareAndSwap(prev, now) {
+		return
+	}
 	go debug.FreeOSMemory()
 }
 
@@ -39,6 +50,14 @@ func InitCore(process, cachePath, internalAssets, externalAssets string,
 ) {
 	defer device.DeferPanicToError("InitCore", func(err error) { log.Println(err) })
 	isBgProcess = strings.HasSuffix(process, ":bg")
+
+	// Bound Go heap and let Go 1.26/1.27 Green Tea GC run efficiently on mobile RAM budgets.
+	debug.SetGCPercent(100)
+	if isBgProcess {
+		debug.SetMemoryLimit(48 << 20)
+	} else {
+		debug.SetMemoryLimit(24 << 20)
+	}
 
 	neko_common.RunMode = neko_common.RunMode_NekoBoxForAndroid
 	intfNB4A = if1
@@ -64,18 +83,17 @@ func InitCore(process, cachePath, internalAssets, externalAssets string,
 	neko_log.TruncateOnStart = isBgProcess
 	neko_log.SetupLog(int(maxLogSizeKb)*1024, filepath.Join(cachePath, "neko.log"))
 
-	// nekoutils
-	nekoutils.Selector_OnProxySelected = intfNB4A.Selector_OnProxySelected
-
 	// Set up some component
 	go func() {
 		defer device.DeferPanicToError("InitCore-go", func(err error) { log.Println(err) })
 		device.GoDebug(process)
 
-		// certs
-		pem, err := os.ReadFile(externalAssetsPath + "ca.pem")
-		if err == nil {
-			updateRootCACerts(pem)
+		// Load optional user CA strictly from app-private internal storage (never shared external storage).
+		if internalAssetsPath != "" {
+			pem, err := os.ReadFile(filepath.Join(internalAssetsPath, "ca.pem"))
+			if err == nil {
+				updateRootCACerts(pem)
+			}
 		}
 
 		// bg

@@ -73,11 +73,13 @@ object PackageCache {
         }
         if (!registerd.get()) {
             register()
+        }
+        if (::packageMap.isInitialized) {
             return
         }
         runBlocking {
             loaded.withLock {
-                // just await
+                // wait for the thread that won registerd.getAndSet(true) to finish reload()
             }
         }
     }
@@ -86,6 +88,7 @@ object PackageCache {
     fun loadLabel(packageName: String): String {
         var label = labelMap[packageName]
         if (label != null) return label
+        awaitLoadSync()
         val info = installedApps[packageName] ?: return packageName
         label = info.loadLabel(app.packageManager).toString()
         labelMap[packageName] = label

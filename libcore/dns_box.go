@@ -32,6 +32,8 @@ type LocalDNSTransport interface {
 
 var gLocalDNSTransport *platformLocalDNSTransport = nil
 
+var _ adapter.DNSTransport = (*platformLocalDNSTransport)(nil)
+
 type platformLocalDNSTransport struct {
 	dns.TransportAdapter
 	iif LocalDNSTransport
@@ -46,7 +48,7 @@ func newPlatformTransport(iif LocalDNSTransport, tag string, options option.Loca
 	}
 }
 
-func (p *platformLocalDNSTransport) Start(stage adapter.StartStage) error {
+func (p *platformLocalDNSTransport) Start(stage adapter.StartStage, scope *adapter.Scope) error {
 	return nil
 }
 
@@ -54,10 +56,18 @@ func (p *platformLocalDNSTransport) Close() error {
 	return nil
 }
 
+func (p *platformLocalDNSTransport) Reset() {
+}
+
+func (p *platformLocalDNSTransport) ExchangeAsync(ctx context.Context, message *mDNS.Msg, callback func(response *mDNS.Msg, err error)) {
+	go func() {
+		callback(p.Exchange(ctx, message))
+	}()
+}
+
 func (p *platformLocalDNSTransport) Exchange(ctx context.Context, message *mDNS.Msg) (*mDNS.Msg, error) {
 	if p.raw && rawQueryFunc != nil {
-		// Raw - Android 10 及以上才有
-
+		// Raw - Android 10+
 		messageBytes, err := message.Pack()
 		if err != nil {
 			return nil, err
@@ -72,52 +82,57 @@ func (p *platformLocalDNSTransport) Exchange(ctx context.Context, message *mDNS.
 			return nil, err
 		}
 		return responseMessage, nil
-	} else {
-		// Lookup - Android 10 以下
-
-		question := message.Question[0]
-		var network string
-		switch question.Qtype {
-		case mDNS.TypeA:
-			network = "ip4"
-		case mDNS.TypeAAAA:
-			network = "ip6"
-		default:
-			return nil, E.New("only IP queries are supported by current version of Android")
-		}
-
-		done := make(chan struct{})
-		response := &ExchangeContext{
-			context: ctx,
-			done: sync.OnceFunc(func() {
-				close(done)
-			}),
-		}
-
-		var responseAddrs []netip.Addr
-		var group task.Group
-		group.Append0(func(ctx context.Context) error {
-			err := p.iif.Lookup(response, network, question.Name)
-			if err != nil {
-				return err
-			}
-			select {
-			case <-done:
-			case <-ctx.Done():
-				return context.Canceled
-			}
-			if response.error != nil {
-				return response.error
-			}
-			responseAddrs = response.addresses
-			return nil
-		})
-		err := group.Run(ctx)
-		if err != nil {
-			return nil, err
-		}
-		return dns.FixedResponse(message.Id, question, responseAddrs, constant.DefaultDNSTTL), nil
 	}
+	// Lookup - Android < 10
+	if len(message.Question) == 0 {
+		return nil, E.New("empty dns question")
+	}
+
+	question := message.Question[0]
+	var network string
+	switch question.Qtype {
+	case mDNS.TypeA:
+		network = "ip4"
+	case mDNS.TypeAAAA:
+		network = "ip6"
+	default:
+		return nil, E.New("only IP queries are supported by current version of Android")
+	}
+
+	done := make(chan struct{})
+	callCtx, cancelCall := context.WithCancel(ctx)
+	defer cancelCall()
+	response := &ExchangeContext{
+		context: callCtx,
+		doneCh:  done,
+		done: sync.OnceFunc(func() {
+			close(done)
+		}),
+	}
+
+	var responseAddrs []netip.Addr
+	var group task.Group
+	group.Append0(func(ctx context.Context) error {
+		err := p.iif.Lookup(response, network, question.Name)
+		if err != nil {
+			return err
+		}
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return context.Canceled
+		}
+		if response.error != nil {
+			return response.error
+		}
+		responseAddrs = response.addresses
+		return nil
+	})
+	err := group.Run(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return dns.FixedResponse(message.Id, question, responseAddrs, constant.DefaultDNSTTL), nil
 }
 
 type Func interface {
@@ -129,13 +144,21 @@ type ExchangeContext struct {
 	message   mDNS.Msg
 	addresses []netip.Addr
 	error     error
+	doneCh    <-chan struct{}
 	done      func()
 }
 
 func (c *ExchangeContext) OnCancel(callback Func) {
+	if callback == nil {
+		return
+	}
 	go func() {
-		<-c.context.Done()
-		callback.Invoke()
+		select {
+		case <-c.doneCh:
+			return
+		case <-c.context.Done():
+			_ = callback.Invoke()
+		}
 	}()
 }
 
@@ -145,6 +168,7 @@ func (c *ExchangeContext) Success(result string) {
 	}), func(it string) netip.Addr {
 		return M.ParseSocksaddrHostPort(it, 0).Unwrap().Addr
 	})
+	c.done()
 }
 
 func (c *ExchangeContext) RawSuccess(result []byte) {

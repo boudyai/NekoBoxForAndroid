@@ -178,9 +178,15 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
 
         private val updated = HashSet<RuleEntity>()
         fun move(from: Int, to: Int) {
+            if (from == to || from <= 0 || to <= 0) return
+            if (from - 1 !in ruleList.indices || to - 1 !in ruleList.indices) return
             val first = ruleList[from - 1]
             var previousOrder = first.userOrder
-            val (step, range) = if (from < to) Pair(1, from - 1 until to - 1) else Pair(-1, to downTo from - 1)
+            val (step, range) = if (from < to) {
+                Pair(1, from - 1 until to - 1)
+            } else {
+                Pair(-1, from - 1 downTo to)
+            }
             for (i in range) {
                 val next = ruleList[i + step]
                 val order = next.userOrder
@@ -195,11 +201,15 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
             notifyItemMoved(from, to)
         }
 
-        fun commitMove() = runOnDefaultDispatcher {
-            if (updated.isNotEmpty()) {
-                SagerDatabase.rulesDao.updateRules(updated.toList())
-                updated.clear()
-                needReload()
+        fun commitMove() {
+            if (updated.isEmpty()) return
+            val toSave = updated.toList()
+            updated.clear()
+            runOnDefaultDispatcher {
+                SagerDatabase.rulesDao.updateRules(toSave)
+                onMainDispatcher {
+                    if (isAdded) needReload()
+                }
             }
         }
 

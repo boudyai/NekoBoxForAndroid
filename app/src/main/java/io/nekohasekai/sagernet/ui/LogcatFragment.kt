@@ -76,7 +76,7 @@ class LogcatFragment : ToolbarFragment(R.layout.layout_logcat),
         }
         binding.textview.text = span
         binding.textview.clearFocus()
-        // 等 textview 完成最终 layout 再滚动到底部
+        // Wait for TextView layout pass to finish before scrolling to the bottom
         binding.textview.doOnLayout {
             binding.scroolview.scrollTo(0, binding.textview.height)
         }
@@ -87,6 +87,7 @@ class LogcatFragment : ToolbarFragment(R.layout.layout_logcat),
             R.id.action_clear_logcat -> {
                 runOnDefaultDispatcher {
                     try {
+                        io.nekohasekai.sagernet.SagerNet.ensureCoreInitialized()
                         Libcore.nekoLogClear()
                         Runtime.getRuntime().exec("/system/bin/logcat -c")
                     } catch (e: Exception) {
