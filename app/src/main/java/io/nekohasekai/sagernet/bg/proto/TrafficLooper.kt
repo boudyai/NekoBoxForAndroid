@@ -1,5 +1,6 @@
 package io.nekohasekai.sagernet.bg.proto
 
+import io.nekohasekai.sagernet.SagerNet
 import io.nekohasekai.sagernet.aidl.SpeedDisplayData
 import io.nekohasekai.sagernet.aidl.TrafficData
 import io.nekohasekai.sagernet.bg.BaseService
@@ -11,16 +12,39 @@ import io.nekohasekai.sagernet.fmt.TAG_PROXY
 import io.nekohasekai.sagernet.ktx.Logs
 import io.nekohasekai.sagernet.ktx.runOnDefaultDispatcher
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
 import java.util.concurrent.ConcurrentHashMap
 
-class TrafficLooper
-    (
-    val data: BaseService.Data, private val sc: CoroutineScope
+class TrafficLooper(
+    val data: BaseService.Data,
+    private val sc: CoroutineScope,
 ) {
 
     private var job: Job? = null
     private val idMap = ConcurrentHashMap<Long, TrafficUpdater.TrafficLooperData>() // id to 1 data
     private val tagMap = ConcurrentHashMap<String, TrafficUpdater.TrafficLooperData>() // tag to 1 data
+    private val wakeChannel = Channel<Unit>(Channel.CONFLATED)
+
+    @Volatile
+    private var powerPolicy: TrafficPowerPolicy? = null
+
+    fun onScreenInteractiveChanged(interactive: Boolean) {
+        if (powerPolicy?.setScreenInteractive(interactive) == true) {
+            wakeChannel.trySend(Unit)
+        }
+    }
+
+    fun onDozeChanged(doze: Boolean) {
+        if (powerPolicy?.setDozeMode(doze) == true) {
+            wakeChannel.trySend(Unit)
+        }
+    }
+
+    fun onUiForegroundChanged(foreground: Boolean) {
+        if (powerPolicy?.setForegroundUi(foreground) == true) {
+            wakeChannel.trySend(Unit)
+        }
+    }
 
     suspend fun stop() {
         job?.cancelAndJoin()
@@ -88,15 +112,42 @@ class TrafficLooper
         val delayMs = DataStore.speedInterval.toLong()
         val showDirectSpeed = DataStore.showDirectSpeed
         val profileTrafficStatistics = DataStore.profileTrafficStatistics
-        if (delayMs == 0L) return
+        if (delayMs <= 0L) return
+
+        val policy = TrafficPowerPolicy(
+            baseIntervalMs = delayMs,
+            initialScreenInteractive = SagerNet.power.isInteractive,
+            initialDozeMode = SagerNet.power.isDeviceIdleMode,
+            initialForegroundUi = data.binder.callbackIdMap.containsValue(
+                SagerConnection.CONNECTION_ID_MAIN_ACTIVITY_FOREGROUND
+            ),
+        )
+        powerPolicy = policy
 
         var trafficUpdater: TrafficUpdater? = null
         var proxy: ProxyInstance?
 
         // for display
         val itemBypass = TrafficUpdater.TrafficLooperData(tag = TAG_BYPASS)
+        val lastSentRx = HashMap<Long, Long>()
+        val lastSentTx = HashMap<Long, Long>()
+        var lastSleepMs = delayMs
 
         while (currentCoroutineContext().isActive) {
+            // Completely suspend polling while screen is off or in Doze and no foreground UI is bound.
+            if (trafficUpdater != null && policy.shouldPause()) {
+                // Drain any stale wake signal before suspending cleanly until state changes.
+                while (wakeChannel.tryReceive().isSuccess) {
+                    if (!policy.shouldPause()) break
+                }
+                if (policy.shouldPause()) {
+                    wakeChannel.receive()
+                    if (!currentCoroutineContext().isActive) return
+                    trafficUpdater.resetTimestamps()
+                    continue
+                }
+            }
+
             proxy = data.proxy
             if (proxy == null) {
                 delay(delayMs)
@@ -139,8 +190,10 @@ class TrafficLooper
                 proxy.box.setV2rayStats(tags.joinToString("\n"))
             }
 
-            trafficUpdater.updateAll()
+            val hasTraffic = trafficUpdater.updateAllBatch()
             if (!currentCoroutineContext().isActive) return
+
+            val decision = policy.evaluateTick(hasTraffic, lastSleepMs)
 
             // add all non-bypass to "main"
             var mainTxRate = 0L
@@ -166,30 +219,50 @@ class TrafficLooper
                 mainRx
             )
 
-            // broadcast (MainActivity)
-            if (data.state == BaseService.State.Connected
-                && data.binder.callbackIdMap.containsValue(SagerConnection.CONNECTION_ID_MAIN_ACTIVITY_FOREGROUND)
-            ) {
-                data.binder.broadcast { b ->
-                    if (data.binder.callbackIdMap[b.asBinder()] == SagerConnection.CONNECTION_ID_MAIN_ACTIVITY_FOREGROUND) {
-                        b.cbSpeedUpdate(speed)
-                        if (profileTrafficStatistics) {
-                            idMap.forEach { (id, item) ->
-                                b.cbTrafficUpdate(
-                                    TrafficData(id = id, rx = item.rx, tx = item.tx) // display
-                                )
+            // broadcast (MainActivity) - skip redundant zero-delta broadcasts and send changed profiles only
+            val hasForegroundUi = data.state == BaseService.State.Connected &&
+                data.binder.callbackIdMap.containsValue(SagerConnection.CONNECTION_ID_MAIN_ACTIVITY_FOREGROUND)
+            if (hasForegroundUi) {
+                val changedTraffic = if (profileTrafficStatistics) {
+                    buildList {
+                        idMap.forEach { (id, item) ->
+                            if (lastSentRx[id] != item.rx || lastSentTx[id] != item.tx) {
+                                lastSentRx[id] = item.rx
+                                lastSentTx[id] = item.tx
+                                add(TrafficData(id = id, rx = item.rx, tx = item.tx))
+                            }
+                        }
+                    }
+                } else {
+                    emptyList()
+                }
+                if (decision.postSpeedToUi || changedTraffic.isNotEmpty()) {
+                    data.binder.broadcast { b ->
+                        if (data.binder.callbackIdMap[b.asBinder()] == SagerConnection.CONNECTION_ID_MAIN_ACTIVITY_FOREGROUND) {
+                            if (decision.postSpeedToUi) {
+                                b.cbSpeedUpdate(speed)
+                            }
+                            for (td in changedTraffic) {
+                                b.cbTrafficUpdate(td)
                             }
                         }
                     }
                 }
             }
 
-            // ServiceNotification
-            data.notification?.apply {
-                if (listenPostSpeed) postNotificationSpeedUpdate(speed)
+            // ServiceNotification - suppress redundant 0 B/s NotificationManager.notify() IPCs
+            if (decision.postNotification) {
+                data.notification?.apply {
+                    if (listenPostSpeed) postNotificationSpeedUpdate(speed)
+                }
             }
 
-            delay(delayMs)
+            // Interruptible sleep so screen-on / foreground-attach wakes up immediately
+            val sleepStart = System.currentTimeMillis()
+            withTimeoutOrNull(decision.nextDelayMs) {
+                wakeChannel.receive()
+            }
+            lastSleepMs = (System.currentTimeMillis() - sleepStart).coerceAtLeast(0L)
         }
     }
 }

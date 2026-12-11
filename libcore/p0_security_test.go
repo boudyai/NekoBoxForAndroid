@@ -271,6 +271,7 @@ func TestCustomCACertsPrivateStore(t *testing.T) {
 }
 
 func TestSingBoxV114SchemaAndQueryStatsBatch(t *testing.T) {
+	t.Chdir(t.TempDir())
 	// Validates the exact sing-box v1.14.9 config shape emitted by ConfigBuilder.kt
 	// (typed DNS servers, FakeIP server, default_domain_resolver, route sniff/resolve/predefined,
 	// WireGuard endpoint, and lock-free QueryStatsBatch).

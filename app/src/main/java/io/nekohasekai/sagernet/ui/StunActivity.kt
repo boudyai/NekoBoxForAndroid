@@ -34,6 +34,7 @@ class StunActivity : ThemedActivity() {
         binding.waitLayout.isVisible = true
         runOnDefaultDispatcher {
             val result = try {
+                io.nekohasekai.sagernet.SagerNet.ensureCoreInitialized()
                 val _result = Libcore.stunTest(binding.natStunServer.text.toString())
                 if (_result!!.success) {
                     _result.text

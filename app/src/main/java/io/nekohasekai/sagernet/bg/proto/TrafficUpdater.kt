@@ -18,53 +18,89 @@ class TrafficUpdater(
         var ignore: Boolean = false,
     )
 
-    private fun updateOne(item: TrafficLooperData): TrafficLooperData {
-        // last update
+    private var cachedTags: String = ""
+    private var cachedTagCount: Int = -1
+
+    fun resetTimestamps() {
         val now = System.currentTimeMillis()
-        val interval = now - item.lastUpdate
-        item.lastUpdate = now
-        if (interval <= 0) return item.apply {
-            rxRate = 0
-            txRate = 0
+        items.forEach { item ->
+            item.lastUpdate = now
+            item.rxRate = 0
+            item.txRate = 0
         }
-
-        // query
-        val tx = box.queryStats(item.tag, "uplink")
-        val rx = box.queryStats(item.tag, "downlink")
-
-        // add diff
-        item.rx += rx
-        item.tx += tx
-        item.rxRate = rx * 1000 / interval
-        item.txRate = tx * 1000 / interval
-
-        // return diff
-        return TrafficLooperData(
-            tag = item.tag,
-            rx = rx,
-            tx = tx,
-            rxRate = item.rxRate,
-            txRate = item.txRate,
-        )
     }
 
-    suspend fun updateAll() {
-        val updated = mutableMapOf<String, TrafficLooperData>() // diffs
+    private fun buildActiveTagsQuery(): String {
+        val unique = LinkedHashSet<String>()
         items.forEach { item ->
-            if (item.ignore) return@forEach
-            var diff = updated[item.tag]
-            // query a tag only once
-            if (diff == null) {
-                diff = updateOne(item)
-                updated[item.tag] = diff
-            } else {
-                item.rx += diff.rx
-                item.tx += diff.tx
-                item.rxRate = diff.rxRate
-                item.txRate = diff.txRate
+            if (!item.ignore && item.tag.isNotEmpty()) {
+                unique.add(item.tag)
             }
         }
-//        Logs.d(JavaUtil.gson.toJson(items))
-//        Logs.d(JavaUtil.gson.toJson(updated))
+        if (unique.size == cachedTagCount && cachedTags.isNotEmpty()) {
+            // Fast path when tags haven't changed; rebuild if selector switched tags.
+            val rebuilt = unique.joinToString("\n")
+            if (rebuilt == cachedTags) return cachedTags
+            cachedTags = rebuilt
+            return cachedTags
+        }
+        cachedTagCount = unique.size
+        cachedTags = unique.joinToString("\n")
+        return cachedTags
     }
+
+    /**
+     * Reads and resets traffic counters for all active tags in a single JNI crossing
+     * via [libcore.BoxInstance.queryStatsBatch], returning true if any byte flowed.
+     */
+    fun updateAllBatch(): Boolean {
+        val tagsQuery = buildActiveTagsQuery()
+        if (tagsQuery.isEmpty()) return false
+
+        val now = System.currentTimeMillis()
+        val raw = box.queryStatsBatch(tagsQuery)
+        val deltas = HashMap<String, Pair<Long, Long>>()
+        if (raw.isNotEmpty()) {
+            var start = 0
+            while (start < raw.length) {
+                val nl = raw.indexOf('\n', start).let { if (it < 0) raw.length else it }
+                if (nl > start) {
+                    val t1 = raw.indexOf('\t', start)
+                    val t2 = if (t1 in (start + 1) until nl) raw.indexOf('\t', t1 + 1) else -1
+                    if (t1 > start && t2 > t1 && t2 < nl) {
+                        val tag = raw.substring(start, t1)
+                        val tx = raw.substring(t1 + 1, t2).toLongOrNull() ?: 0L
+                        val rx = raw.substring(t2 + 1, nl).toLongOrNull() ?: 0L
+                        deltas[tag] = tx to rx
+                    }
+                }
+                start = nl + 1
+            }
+        }
+
+        var anyTraffic = false
+        items.forEach { item ->
+            if (item.ignore) return@forEach
+            val interval = now - item.lastUpdate
+            item.lastUpdate = now
+            val pair = deltas[item.tag]
+            val tx = pair?.first ?: 0L
+            val rx = pair?.second ?: 0L
+            if (tx != 0L || rx != 0L) {
+                anyTraffic = true
+                item.tx += tx
+                item.rx += rx
+            }
+            if (interval > 0L) {
+                item.txRate = tx * 1000L / interval
+                item.rxRate = rx * 1000L / interval
+            } else {
+                item.txRate = 0L
+                item.rxRate = 0L
+            }
+        }
+        return anyTraffic
+    }
+
+    suspend fun updateAll(): Boolean = updateAllBatch()
 }

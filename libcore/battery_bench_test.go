@@ -115,6 +115,7 @@ func TestBatteryCoreBenchmark(t *testing.T) {
 	if os.Getenv("NEKOBOX_RUN_BENCH") == "" && os.Getenv("NEKOBOX_CORE_BENCH_OUT") == "" {
 		t.Skip("set NEKOBOX_RUN_BENCH=1 or NEKOBOX_CORE_BENCH_OUT=<path> to run battery core benchmark")
 	}
+	t.Chdir(t.TempDir())
 
 	echoPort, stopEcho := startEchoServer(t)
 	defer stopEcho()

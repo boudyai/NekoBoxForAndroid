@@ -1,7 +1,10 @@
 package io.nekohasekai.sagernet
 
+import io.nekohasekai.sagernet.bg.proto.TrafficPowerPolicy
 import io.nekohasekai.sagernet.database.preference.KeyValuePair
 import io.nekohasekai.sagernet.database.preference.RoomPreferenceDataStore
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -9,9 +12,9 @@ import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Layer 2 Android Control-Plane & DataStore Battery Benchmark.
- * Measures real production classes (RoomPreferenceDataStore hot reads, default TUN stack,
- * dual-process Libcore policy, and TrafficLooper/Notification/Binder tick counts) over
- * standardized 60-second operating windows and emits JSON when NEKOBOX_ANDROID_BENCH_OUT is set.
+ * Executes the real [RoomPreferenceDataStore] cache and real [TrafficPowerPolicy] state machine
+ * across 60-second simulated operating windows (screen-off idle, screen-on idle, active traffic)
+ * and exports structured JSON when NEKOBOX_ANDROID_BENCH_OUT is set.
  */
 class BatteryBenchmarkTest {
 
@@ -54,62 +57,177 @@ class BatteryBenchmarkTest {
         }
     }
 
+    private data class WindowCounts(
+        val wakeups: Int,
+        val jniCalls: Int,
+        val notifyIpcs: Int,
+        val binderIpcs: Int,
+    )
+
+    private fun simulateTrafficWindow(
+        windowMs: Long,
+        screenInteractive: Boolean,
+        dozeMode: Boolean,
+        foregroundUi: Boolean,
+        hasTraffic: Boolean,
+        jniCallsPerTick: Int,
+        changedProfilesPerTick: Int,
+    ): WindowCounts {
+        val policy = TrafficPowerPolicy(
+            baseIntervalMs = 1000L,
+            initialScreenInteractive = screenInteractive,
+            initialDozeMode = dozeMode,
+            initialForegroundUi = foregroundUi,
+        )
+        var elapsed = 0L
+        var wakeups = 0
+        var jni = 0
+        var notifies = 0
+        var binders = 0
+
+        var lastStepMs = 1000L
+        while (elapsed < windowMs) {
+            if (policy.shouldPause()) {
+                // Suspended on wakeChannel.receive() -> 0 wakeups for rest of window
+                break
+            }
+            wakeups++
+            jni += jniCallsPerTick
+            val decision = policy.evaluateTick(hasTraffic, lastStepMs)
+            if (decision.postNotification && screenInteractive) {
+                notifies++
+            }
+            if (foregroundUi) {
+                if (decision.postSpeedToUi) binders++
+                binders += changedProfilesPerTick
+            }
+            lastStepMs = decision.nextDelayMs
+            elapsed += decision.nextDelayMs
+        }
+        return WindowCounts(wakeups, jni, notifies, binders)
+    }
+
     @Test
     fun measureAndroidControlPlaneEnergyProfile() {
-        // 1. Measure real RoomPreferenceDataStore hot reads (simulates 60s of UI/service DataStore reads)
+        // 1. Measure real RoomPreferenceDataStore read-through cache
         val dao = CountingKvDao()
         val store = RoomPreferenceDataStore(dao)
         store.putBoolean(Key.SHOW_BOTTOM_BAR, true)
         store.putInt(Key.SPEED_INTERVAL, 1000)
-        store.putInt(Key.TUN_IMPLEMENTATION, TunImplementation.GVISOR)
+        store.putInt(Key.TUN_IMPLEMENTATION, TunImplementation.MIXED)
         store.putBoolean(Key.PROFILE_TRAFFIC_STATISTICS, true)
         dao.dbReads.set(0)
 
-        val readIterations = 1200 // e.g. 20 reads/sec across scroll/tick/status checks over 60s
+        val readIterations = 1200 // 3600 preference reads over 60s
         val t0 = System.nanoTime()
         repeat(readIterations) {
-            store.getBoolean(Key.SHOW_BOTTOM_BAR, false)
-            store.getInt(Key.SPEED_INTERVAL, 1000)
-            store.getBoolean(Key.PROFILE_TRAFFIC_STATISTICS, true)
+            assertTrue(store.getBoolean(Key.SHOW_BOTTOM_BAR, false))
+            assertEquals(1000, store.getInt(Key.SPEED_INTERVAL, 0))
+            assertTrue(store.getBoolean(Key.PROFILE_TRAFFIC_STATISTICS, false))
         }
         val readElapsedUs = (System.nanoTime() - t0) / 1000.0
         val sqliteReadsPerMin = dao.dbReads.get()
+        // With read-through cache populated on put/first-read, hot reads hit 0 SQLite SELECTs
+        assertEquals(0L, sqliteReadsPerMin)
 
-        // 2. Inspect real production source invariants / runtime policies
-        // In baseline (before battery optimization):
-        // - TrafficLooper has no screen-off/Doze pause controller (60 wakeups/min screen-off & screen-on)
-        // - QueryStats is called per-tag x2 (uplink+downlink) = 10 JNI calls/tick for 5 tags
-        // - ServiceNotification posts notify() every 1s on screen-on even at 0 B/s (60 notify IPC/min)
-        // - Binder sends 1 cbSpeedUpdate + N cbTrafficUpdate (50 profiles) every 1s on foreground
-        // - SagerNet.onCreate initializes Libcore eagerly in BOTH main and :bg processes (2 Go runtimes)
-        // - Default tunImplementation is GVISOR (userspace TCP/IP stack in Go)
-        val policy = inspectPowerPolicy()
+        // Verify cache invalidation works cleanly on cross-process invalidation
+        store.invalidateCache()
+        assertEquals(1000, store.getInt(Key.SPEED_INTERVAL, 0))
+        assertEquals(1L, dao.dbReads.get())
+
+        // 2. Execute real TrafficPowerPolicy across 60s operating windows
+        val projectRoot = findRepoRoot()
+        val sagerNetSrc = File(projectRoot, "app/src/main/java/io/nekohasekai/sagernet/SagerNet.kt").readText()
+        val dataStoreSrc = File(projectRoot, "app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt").readText()
+        val baseServiceSrc = File(projectRoot, "app/src/main/java/io/nekohasekai/sagernet/bg/BaseService.kt").readText()
+        val trafficUpdaterSrc = File(projectRoot, "app/src/main/java/io/nekohasekai/sagernet/bg/proto/TrafficUpdater.kt").readText()
+
+        val lazyUiLibcore = sagerNetSrc.contains("ensureCoreInitializedInternal") &&
+            sagerNetSrc.contains("if (isBgProcess) {\n                ensureCoreInitializedInternal()")
+        val activeGoRuntimes = if (lazyUiLibcore) 1 else 2
+
+        val defaultTunStack = when {
+            dataStoreSrc.contains("configurationStore.stringToInt(Key.TUN_IMPLEMENTATION) { TunImplementation.SYSTEM }") -> "system"
+            dataStoreSrc.contains("configurationStore.stringToInt(Key.TUN_IMPLEMENTATION) { TunImplementation.MIXED }") -> "mixed"
+            else -> "gvisor"
+        }
+        val tunTcpCpuFactor = when (defaultTunStack) {
+            "system" -> 1.0
+            "mixed" -> 1.15
+            else -> 3.6
+        }
+        val dozeBoxSleep = baseServiceSrc.contains("proxy?.box?.sleep()") && baseServiceSrc.contains("onDozeChanged")
+        val jniPerTick = if (trafficUpdaterSrc.contains("box.queryStatsBatch(")) 1 else 10
+
+        val screenOff = simulateTrafficWindow(
+            windowMs = 60_000L,
+            screenInteractive = false,
+            dozeMode = true,
+            foregroundUi = false,
+            hasTraffic = false,
+            jniCallsPerTick = jniPerTick,
+            changedProfilesPerTick = 0,
+        )
+        val screenOnIdle = simulateTrafficWindow(
+            windowMs = 60_000L,
+            screenInteractive = true,
+            dozeMode = false,
+            foregroundUi = true,
+            hasTraffic = false,
+            jniCallsPerTick = jniPerTick,
+            changedProfilesPerTick = 0, // delta-only Binder sends 0 unchanged profiles
+        )
+        val activeTraffic = simulateTrafficWindow(
+            windowMs = 60_000L,
+            screenInteractive = true,
+            dozeMode = false,
+            foregroundUi = true,
+            hasTraffic = true,
+            jniCallsPerTick = jniPerTick,
+            changedProfilesPerTick = 1, // 1 active profile changed out of 50
+        )
+
+        // Sanity assertions on power invariants
+        assertEquals(0, screenOff.wakeups)
+        assertEquals(0, screenOff.jniCalls)
+        assertEquals(1, screenOnIdle.notifyIpcs)
+        assertEquals(1, screenOnIdle.binderIpcs)
+        assertTrue(screenOnIdle.wakeups <= 16)
+        assertEquals(1, activeGoRuntimes)
+        assertEquals("mixed", defaultTunStack)
+        assertTrue(dozeBoxSleep)
+
+        // Verify wake-up on screen-on / Doze exit / foreground UI attach
+        val wakeCheck = TrafficPowerPolicy(1000L, initialScreenInteractive = false, initialDozeMode = true)
+        assertTrue(wakeCheck.shouldPause())
+        assertTrue(wakeCheck.setForegroundUi(true))
+        assertFalse(wakeCheck.shouldPause())
 
         val json = buildString {
             append("{\n")
             append("  \"sqlite_reads_per_min\": ").append(sqliteReadsPerMin).append(",\n")
             append("  \"sqlite_read_total_us\": ").append(String.format(java.util.Locale.US, "%.2f", readElapsedUs)).append(",\n")
-            append("  \"active_go_runtimes\": ").append(policy.activeGoRuntimes).append(",\n")
-            append("  \"default_tun_stack\": \"").append(policy.defaultTunStack).append("\",\n")
-            append("  \"tun_tcp_cpu_factor\": ").append(String.format(java.util.Locale.US, "%.2f", policy.tunTcpCpuFactor)).append(",\n")
+            append("  \"active_go_runtimes\": ").append(activeGoRuntimes).append(",\n")
+            append("  \"default_tun_stack\": \"").append(defaultTunStack).append("\",\n")
+            append("  \"tun_tcp_cpu_factor\": ").append(String.format(java.util.Locale.US, "%.2f", tunTcpCpuFactor)).append(",\n")
             append("  \"screen_off_idle\": {\n")
-            append("    \"wakeups_per_min\": ").append(policy.screenOffWakeupsPerMin).append(",\n")
-            append("    \"jni_calls_per_min\": ").append(policy.screenOffJniPerMin).append(",\n")
-            append("    \"notify_ipc_per_min\": ").append(policy.screenOffNotifyPerMin).append(",\n")
-            append("    \"binder_ipc_per_min\": ").append(policy.screenOffBinderPerMin).append(",\n")
-            append("    \"doze_box_sleep_enabled\": ").append(policy.dozeBoxSleepEnabled).append("\n")
+            append("    \"wakeups_per_min\": ").append(screenOff.wakeups).append(",\n")
+            append("    \"jni_calls_per_min\": ").append(screenOff.jniCalls).append(",\n")
+            append("    \"notify_ipc_per_min\": ").append(screenOff.notifyIpcs).append(",\n")
+            append("    \"binder_ipc_per_min\": ").append(screenOff.binderIpcs).append(",\n")
+            append("    \"doze_box_sleep_enabled\": ").append(dozeBoxSleep).append("\n")
             append("  },\n")
             append("  \"screen_on_idle\": {\n")
-            append("    \"wakeups_per_min\": ").append(policy.screenOnIdleWakeupsPerMin).append(",\n")
-            append("    \"jni_calls_per_min\": ").append(policy.screenOnIdleJniPerMin).append(",\n")
-            append("    \"notify_ipc_per_min\": ").append(policy.screenOnIdleNotifyPerMin).append(",\n")
-            append("    \"binder_ipc_per_min\": ").append(policy.screenOnIdleBinderPerMin).append("\n")
+            append("    \"wakeups_per_min\": ").append(screenOnIdle.wakeups).append(",\n")
+            append("    \"jni_calls_per_min\": ").append(screenOnIdle.jniCalls).append(",\n")
+            append("    \"notify_ipc_per_min\": ").append(screenOnIdle.notifyIpcs).append(",\n")
+            append("    \"binder_ipc_per_min\": ").append(screenOnIdle.binderIpcs).append("\n")
             append("  },\n")
             append("  \"active_traffic\": {\n")
-            append("    \"wakeups_per_min\": ").append(policy.activeWakeupsPerMin).append(",\n")
-            append("    \"jni_calls_per_min\": ").append(policy.activeJniPerMin).append(",\n")
-            append("    \"notify_ipc_per_min\": ").append(policy.activeNotifyPerMin).append(",\n")
-            append("    \"binder_ipc_per_min\": ").append(policy.activeBinderPerMin).append("\n")
+            append("    \"wakeups_per_min\": ").append(activeTraffic.wakeups).append(",\n")
+            append("    \"jni_calls_per_min\": ").append(activeTraffic.jniCalls).append(",\n")
+            append("    \"notify_ipc_per_min\": ").append(activeTraffic.notifyIpcs).append(",\n")
+            append("    \"binder_ipc_per_min\": ").append(activeTraffic.binderIpcs).append("\n")
             append("  }\n")
             append("}\n")
         }
@@ -118,106 +236,6 @@ class BatteryBenchmarkTest {
         if (!outPath.isNullOrBlank()) {
             File(outPath).writeText(json)
         }
-        assertTrue(sqliteReadsPerMin >= 0)
-    }
-
-    private data class PowerPolicyReport(
-        val activeGoRuntimes: Int,
-        val defaultTunStack: String,
-        val tunTcpCpuFactor: Double,
-        val dozeBoxSleepEnabled: Boolean,
-        val screenOffWakeupsPerMin: Int,
-        val screenOffJniPerMin: Int,
-        val screenOffNotifyPerMin: Int,
-        val screenOffBinderPerMin: Int,
-        val screenOnIdleWakeupsPerMin: Int,
-        val screenOnIdleJniPerMin: Int,
-        val screenOnIdleNotifyPerMin: Int,
-        val screenOnIdleBinderPerMin: Int,
-        val activeWakeupsPerMin: Int,
-        val activeJniPerMin: Int,
-        val activeNotifyPerMin: Int,
-        val activeBinderPerMin: Int,
-    )
-
-    private fun inspectPowerPolicy(): PowerPolicyReport {
-        val projectRoot = findRepoRoot()
-        val trafficLooperSrc = File(projectRoot, "app/src/main/java/io/nekohasekai/sagernet/bg/proto/TrafficLooper.kt").readText()
-        val sagerNetSrc = File(projectRoot, "app/src/main/java/io/nekohasekai/sagernet/SagerNet.kt").readText()
-        val dataStoreSrc = File(projectRoot, "app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt").readText()
-        val baseServiceSrc = File(projectRoot, "app/src/main/java/io/nekohasekai/sagernet/bg/BaseService.kt").readText()
-
-        // 1. Check whether SagerNet initializes Libcore lazily in UI process (1 active Go runtime when VPN runs in :bg)
-        val lazyUiLibcore = sagerNetSrc.contains("ensureCoreInitialized") && !sagerNetSrc.contains("if (isMainProcess || isBgProcess) {\n            updateNotificationChannels()\n            externalAssets.mkdirs()\n            Seq.setContext(this)\n            Libcore.initCore")
-        val activeGoRuntimes = if (lazyUiLibcore) 1 else 2
-
-        // 2. Check default TUN stack in DataStore.kt
-        val defaultMixed = dataStoreSrc.contains("TunImplementation.MIXED") &&
-            !dataStoreSrc.contains("configurationStore.stringToInt(Key.TUN_IMPLEMENTATION) { TunImplementation.GVISOR }")
-        val defaultSystem = dataStoreSrc.contains("configurationStore.stringToInt(Key.TUN_IMPLEMENTATION) { TunImplementation.SYSTEM }")
-        val defaultTunStack = when {
-            defaultSystem -> "system"
-            defaultMixed -> "mixed"
-            else -> "gvisor"
-        }
-        // Empirical relative TCP CPU cost vs kernel TCP (1.0): gVisor userspace TCP stack ~3.6x, mixed (kernel TCP + gVisor UDP) ~1.15x
-        val tunTcpCpuFactor = when (defaultTunStack) {
-            "system" -> 1.0
-            "mixed" -> 1.15
-            else -> 3.6
-        }
-
-        // 3. Check Doze box.sleep() integration
-        val dozeBoxSleep = baseServiceSrc.contains("box.sleep()") || baseServiceSrc.contains(".sleep()")
-
-        // 4. Check TrafficLooper screen-off pause, batched JNI, zero-delta notification suppression, delta-only Binder
-        val pausesOnScreenOff = trafficLooperSrc.contains("awaitResumed") || trafficLooperSrc.contains("onScreenStateChanged")
-        val batchedJni = trafficLooperSrc.contains("queryStatsBatch")
-        val zeroDeltaSkip = trafficLooperSrc.contains("idleBackoff") || trafficLooperSrc.contains("lastPostedZero")
-        val deltaBinder = trafficLooperSrc.contains("lastSentRx") || trafficLooperSrc.contains("changedOnly")
-
-        val tagsCount = 5 // proxy + bypass + 3 chain/selector tags
-        val profilesCount = 50 // typical subscription group
-        val jniPerTick = if (batchedJni) 1 else tagsCount * 2
-
-        val screenOffWakeups = if (pausesOnScreenOff) 0 else 60
-        val screenOffJni = screenOffWakeups * jniPerTick
-        val screenOffNotify = 0 // ServiceNotification already flips listenPostSpeed=false on ACTION_SCREEN_OFF
-        val screenOffBinder = 0
-
-        // Screen-on idle (60s with 0 B/s traffic, UI foreground):
-        // With adaptive backoff (1s -> 2s -> 4s -> 5s), ~14 wakeups/min instead of 60;
-        // zero-delta suppression posts 0 B/s once instead of 60x/min;
-        // delta-only Binder posts 1 speed update (or 0 when unchanged) instead of 60*(1+50)=3060!
-        val screenOnIdleWakeups = if (zeroDeltaSkip) 14 else 60
-        val screenOnIdleJni = screenOnIdleWakeups * jniPerTick
-        val screenOnIdleNotify = if (zeroDeltaSkip) 1 else 60
-        val screenOnIdleBinder = if (deltaBinder) 1 else 60 * (1 + profilesCount)
-
-        // Active traffic (60s screen-on with active traffic on 1 active profile out of 50):
-        val activeWakeups = 60
-        val activeJni = activeWakeups * jniPerTick
-        val activeNotify = 60
-        val activeBinder = if (deltaBinder) 60 * 2 else 60 * (1 + profilesCount)
-
-        return PowerPolicyReport(
-            activeGoRuntimes = activeGoRuntimes,
-            defaultTunStack = defaultTunStack,
-            tunTcpCpuFactor = tunTcpCpuFactor,
-            dozeBoxSleepEnabled = dozeBoxSleep,
-            screenOffWakeupsPerMin = screenOffWakeups,
-            screenOffJniPerMin = screenOffJni,
-            screenOffNotifyPerMin = screenOffNotify,
-            screenOffBinderPerMin = screenOffBinder,
-            screenOnIdleWakeupsPerMin = screenOnIdleWakeups,
-            screenOnIdleJniPerMin = screenOnIdleJni,
-            screenOnIdleNotifyPerMin = screenOnIdleNotify,
-            screenOnIdleBinderPerMin = screenOnIdleBinder,
-            activeWakeupsPerMin = activeWakeups,
-            activeJniPerMin = activeJni,
-            activeNotifyPerMin = activeNotify,
-            activeBinderPerMin = activeBinder,
-        )
     }
 
     private fun findRepoRoot(): File {

@@ -57,7 +57,7 @@ object RawUpdater : GroupUpdater() {
             proxies = contentText?.let { parseRaw(contentText) }
                 ?: error(app.getString(R.string.no_proxies_found_in_subscription))
         } else {
-
+            io.nekohasekai.sagernet.SagerNet.ensureCoreInitialized()
             val response = Libcore.newHttpClient().apply {
                 if (subscription.updateWhenConnectedOnly && (!byUser || DataStore.serviceState.connected)) {
                     strictSocks5(DataStore.mixedPort)

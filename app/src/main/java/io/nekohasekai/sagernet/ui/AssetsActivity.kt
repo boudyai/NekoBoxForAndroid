@@ -292,6 +292,7 @@ class AssetsActivity : ThemedActivity() {
         val ruleProvider = rulesProviders[DataStore.rulesProvider]
         val repo = ruleProvider.repoByFileName[fileName]
 
+        io.nekohasekai.sagernet.SagerNet.ensureCoreInitialized()
         val client = Libcore.newHttpClient().apply {
             modernTLS()
             keepAlive()

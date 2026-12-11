@@ -87,6 +87,7 @@ class LogcatFragment : ToolbarFragment(R.layout.layout_logcat),
             R.id.action_clear_logcat -> {
                 runOnDefaultDispatcher {
                     try {
+                        io.nekohasekai.sagernet.SagerNet.ensureCoreInitialized()
                         Libcore.nekoLogClear()
                         Runtime.getRuntime().exec("/system/bin/logcat -c")
                     } catch (e: Exception) {

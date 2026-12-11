@@ -49,6 +49,7 @@ abstract class BoxInstance(
     }
 
     protected open suspend fun loadConfig() {
+        SagerNet.ensureCoreInitialized()
         box = Libcore.newSingBoxInstance(config.config, LocalResolverImpl)
     }
 

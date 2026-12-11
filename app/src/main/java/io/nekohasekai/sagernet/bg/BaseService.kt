@@ -56,7 +56,8 @@ class BaseService {
                 // Action.SWITCH_WAKE_LOCK -> runOnDefaultDispatcher { service.switchWakeLock() }
                 PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED -> {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                        if (SagerNet.power.isDeviceIdleMode) {
+                        val idle = SagerNet.power.isDeviceIdleMode
+                        if (idle) {
                             proxy?.box?.sleep()
                         } else {
                             proxy?.box?.wake()
@@ -64,6 +65,7 @@ class BaseService {
                                 Libcore.resetAllConnections(true)
                             }
                         }
+                        proxy?.looper?.onDozeChanged(idle)
                     }
                 }
 
@@ -94,10 +96,18 @@ class BaseService {
 
     class Binder(private var data: Data? = null) : ISagerNetService.Stub(), CoroutineScope,
         AutoCloseable {
+        private fun notifyForegroundUiChanged() {
+            val hasForeground = callbackIdMap.containsValue(
+                SagerConnection.CONNECTION_ID_MAIN_ACTIVITY_FOREGROUND
+            )
+            data?.proxy?.looper?.onUiForegroundChanged(hasForeground)
+        }
+
         private val callbacks = object : RemoteCallbackList<ISagerNetServiceCallback>() {
             override fun onCallbackDied(callback: ISagerNetServiceCallback?, cookie: Any?) {
                 if (callback != null) {
                     callbackIdMap.remove(callback.asBinder())
+                    notifyForegroundUiChanged()
                 }
                 super.onCallbackDied(callback, cookie)
             }
@@ -119,6 +129,7 @@ class BaseService {
             if (callbackIdMap.put(key, id) == null) {
                 callbacks.register(cb)
             }
+            notifyForegroundUiChanged()
         }
 
         private val broadcastMutex = Mutex()
@@ -143,6 +154,7 @@ class BaseService {
         override fun unregisterCallback(cb: ISagerNetServiceCallback) {
             callbackIdMap.remove(cb.asBinder())
             callbacks.unregister(cb)
+            notifyForegroundUiChanged()
         }
 
         override fun urlTest(): Int {

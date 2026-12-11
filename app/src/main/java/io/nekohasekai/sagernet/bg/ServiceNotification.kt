@@ -193,9 +193,11 @@ class ServiceNotification(
     }
 
     override fun onReceive(context: Context, intent: Intent) {
+        val interactive = intent.action == Intent.ACTION_SCREEN_ON
         if (service.data.state == BaseService.State.Connected) {
-            listenPostSpeed = intent.action == Intent.ACTION_SCREEN_ON
+            listenPostSpeed = interactive
         }
+        service.data.proxy?.looper?.onScreenInteractiveChanged(interactive)
     }
 
     private fun showSync() {
