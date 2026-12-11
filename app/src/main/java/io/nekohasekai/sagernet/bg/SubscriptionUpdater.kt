@@ -20,21 +20,37 @@ object SubscriptionUpdater {
 
     private const val WORK_NAME = "SubscriptionUpdater"
 
-    suspend fun reconfigureUpdater() {
-        RemoteWorkManager.getInstance(app).cancelUniqueWork(WORK_NAME)
+    internal fun computeMinInitDelaySeconds(
+        nowSeconds: Long,
+        subscriptions: List<Pair<Long, Long>>,
+    ): Long {
+        if (subscriptions.isEmpty()) return 0L
+        return subscriptions.minOf { (lastUpdatedSec, autoUpdateDelayMin) ->
+            val nextDueSec = lastUpdatedSec + autoUpdateDelayMin * 60L
+            maxOf(0L, nextDueSec - nowSeconds)
+        }
+    }
 
+    suspend fun reconfigureUpdater() {
         val subscriptions = SagerDatabase.groupDao.subscriptions()
             .filter { it.subscription!!.autoUpdate }
-        if (subscriptions.isEmpty()) return
+        if (subscriptions.isEmpty()) {
+            RemoteWorkManager.getInstance(app).cancelUniqueWork(WORK_NAME)
+            return
+        }
 
         // PeriodicWorkRequest.MIN_PERIODIC_INTERVAL_MILLIS
         var minDelay =
             subscriptions.minByOrNull { it.subscription!!.autoUpdateDelay }!!.subscription!!.autoUpdateDelay.toLong()
-        val now = System.currentTimeMillis() / 1000L
-        var minInitDelay =
-            subscriptions.minOf { now - it.subscription!!.lastUpdated - (minDelay * 60) }
         if (minDelay < 15) minDelay = 15
-        if (minInitDelay > 60) minInitDelay = 60
+        val now = System.currentTimeMillis() / 1000L
+        val minInitDelay = computeMinInitDelaySeconds(
+            now,
+            subscriptions.map {
+                val sub = it.subscription!!
+                sub.lastUpdated.toLong() to sub.autoUpdateDelay.toLong()
+            }
+        )
 
         // main process
         RemoteWorkManager.getInstance(app).enqueueUniquePeriodicWork(

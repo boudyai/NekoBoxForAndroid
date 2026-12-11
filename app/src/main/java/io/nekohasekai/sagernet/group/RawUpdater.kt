@@ -156,6 +156,7 @@ object RawUpdater : GroupUpdater() {
         Logs.d("toDelete profiles: ${toDelete.size}")
         Logs.d("toReplace profiles: ${toReplace.size}")
 
+        val toInsert = ArrayList<ProxyEntity>()
         val toUpdate = ArrayList<ProxyEntity>()
         val added = mutableListOf<String>()
         val updated = mutableMapOf<String, String>()
@@ -174,6 +175,7 @@ object RawUpdater : GroupUpdater() {
                     existsBean != bean -> {
                         changed++
                         entity.putBean(bean)
+                        entity.userOrder = userOrder
                         toUpdate.add(entity)
                         updated[entity.displayName()] = name
 
@@ -182,8 +184,8 @@ object RawUpdater : GroupUpdater() {
 
                     entity.userOrder != userOrder -> {
                         entity.putBean(bean)
-                        toUpdate.add(entity)
                         entity.userOrder = userOrder
+                        toUpdate.add(entity)
 
                         Logs.d("Reordered profile: $name")
                     }
@@ -194,24 +196,33 @@ object RawUpdater : GroupUpdater() {
                 }
             } else {
                 changed++
-                SagerDatabase.proxyDao.addProxy(
+                toInsert.add(
                     ProxyEntity(
                         groupId = proxyGroup.id, userOrder = userOrder
                     ).apply {
                         putBean(bean)
-                    })
+                    }
+                )
                 added.add(name)
                 Logs.d("Inserted profile: $name")
             }
             userOrder++
         }
 
-        SagerDatabase.proxyDao.updateProxy(toUpdate).also {
-            Logs.d("Updated profiles: $it")
-        }
-
-        SagerDatabase.proxyDao.deleteProxy(toDelete).also {
-            Logs.d("Deleted profiles: $it")
+        SagerDatabase.instance.runInTransaction {
+            if (toInsert.isNotEmpty()) {
+                SagerDatabase.proxyDao.insert(toInsert)
+            }
+            if (toUpdate.isNotEmpty()) {
+                SagerDatabase.proxyDao.updateProxy(toUpdate).also {
+                    Logs.d("Updated profiles: $it")
+                }
+            }
+            if (toDelete.isNotEmpty()) {
+                SagerDatabase.proxyDao.deleteProxy(toDelete).also {
+                    Logs.d("Deleted profiles: $it")
+                }
+            }
         }
 
         val existCount = SagerDatabase.proxyDao.countByGroup(proxyGroup.id).toInt()
@@ -292,7 +303,7 @@ object RawUpdater : GroupUpdater() {
                                         ssPlugin.apply {
                                             add("v2ray-plugin")
                                             add("mode=" + (opts["mode"]?.toString() ?: ""))
-                                            if (opts["mode"]?.toString() == "true") add("tls")
+                                            if (opts["tls"]?.toString() == "true") add("tls")
                                             add("host=" + (opts["host"]?.toString() ?: ""))
                                             add("path=" + (opts["path"]?.toString() ?: ""))
                                             if (opts["mux"]?.toString() == "true") add("mux=8")
@@ -653,10 +664,10 @@ object RawUpdater : GroupUpdater() {
                                 }
                             }
                             if (ip.isNotBlank()) {
-                                bean.serverAddress = ip
                                 if (bean.sni.isNullOrBlank() && !bean.serverAddress.isNullOrBlank() && !bean.serverAddress.isIpAddress()) {
                                     bean.sni = bean.serverAddress
                                 }
+                                bean.serverAddress = ip
                             }
                             proxies.add(bean)
                         }

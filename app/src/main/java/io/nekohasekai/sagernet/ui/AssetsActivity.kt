@@ -97,32 +97,44 @@ class AssetsActivity : ThemedActivity() {
 
     val importFile = registerForActivityResult(ActivityResultContracts.GetContent()) { file ->
         if (file != null) {
-            val fileName = contentResolver.query(file, null, null, null, null)?.use { cursor ->
-                cursor.moveToFirst()
-                cursor.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME).let(cursor::getString)
-            }?.takeIf { it.isNotBlank() } ?: file.pathSegments.last()
-                .substringAfterLast('/')
-                .substringAfter(':')
+            val rawName = contentResolver.query(file, null, null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) cursor.getString(idx) else null
+                } else {
+                    null
+                }
+            }?.takeIf { it.isNotBlank() } ?: file.pathSegments.lastOrNull()
+                ?.substringAfterLast('/')
+                ?.substringAfter(':') ?: ""
 
-            if (!fileName.endsWith(".db")) {
-                alert(getString(R.string.route_not_asset, fileName)).show()
+            val fileName = File(rawName).name
+            if (fileName.isBlank() || fileName == "." || fileName == ".." || !fileName.endsWith(".db")) {
+                alert(getString(R.string.route_not_asset, rawName)).show()
                 return@registerForActivityResult
             }
-            val filesDir = getExternalFilesDir(null) ?: filesDir
+            val filesDir = (getExternalFilesDir(null) ?: filesDir).canonicalFile
+            val outFile = File(filesDir, fileName).canonicalFile
+            if (outFile.parentFile != filesDir) {
+                alert(getString(R.string.route_not_asset, rawName)).show()
+                return@registerForActivityResult
+            }
 
             runOnDefaultDispatcher {
-                val outFile = File(filesDir, fileName).apply {
-                    parentFile?.mkdirs()
-                }
+                outFile.parentFile?.mkdirs()
 
-                contentResolver.openInputStream(file)?.use(outFile.outputStream())
+                contentResolver.openInputStream(file)?.use { input ->
+                    outFile.outputStream().use { output ->
+                        input.copyTo(output)
+                    }
+                }
 
                 File(outFile.parentFile, outFile.nameWithoutExtension + ".version.txt").apply {
                     if (isFile) delete()
                     createNewFile()
-                    val fw = FileWriter(this)
-                    fw.write("Custom")
-                    fw.close()
+                    FileWriter(this).use { fw ->
+                        fw.write("Custom")
+                    }
                 }
 
                 adapter.reloadAssets()
