@@ -17,6 +17,7 @@ var (
 // without mutating unexported Go stdlib globals via go:linkname.
 func updateRootCACerts(pemBytes []byte) {
 	var parsed []string
+	var validRaw []byte
 	rest := pemBytes
 	for len(rest) > 0 {
 		var block *pem.Block
@@ -25,7 +26,13 @@ func updateRootCACerts(pemBytes []byte) {
 			break
 		}
 		if block.Type == "CERTIFICATE" {
-			parsed = append(parsed, string(pem.EncodeToMemory(block)))
+			if _, err := x509.ParseCertificate(block.Bytes); err != nil {
+				log.Println("skipping invalid certificate in private ca.pem:", err)
+				continue
+			}
+			encoded := pem.EncodeToMemory(block)
+			parsed = append(parsed, string(encoded))
+			validRaw = append(validRaw, encoded...)
 		}
 	}
 	if len(parsed) == 0 {
@@ -33,10 +40,9 @@ func updateRootCACerts(pemBytes []byte) {
 		return
 	}
 
-	rawCopy := append([]byte(nil), pemBytes...)
 	customCACertsMu.Lock()
 	customCACertPEMs = parsed
-	customCARawPEM = rawCopy
+	customCARawPEM = validRaw
 	customCACertsMu.Unlock()
 	log.Printf("private ca.pem loaded (%d certificate(s))", len(parsed))
 }

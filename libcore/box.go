@@ -110,6 +110,18 @@ func NewSingBoxInstance(config string, localTransport LocalDNSTransport) (b *Box
 		return nil, fmt.Errorf("decode config: %v", err)
 	}
 
+	// Append optional private ca.pem certificates on top of system CAs without replacing systemPool
+	if customCerts := getCustomCACerts(); len(customCerts) > 0 {
+		if options.Certificate == nil {
+			options.Certificate = &option.CertificateOptions{
+				Store: constant.CertificateStoreSystem,
+			}
+		}
+		if options.Certificate.Store == "" || options.Certificate.Store == constant.CertificateStoreSystem {
+			options.Certificate.Certificate = append(options.Certificate.Certificate, customCerts...)
+		}
+	}
+
 	// create box
 	instance, err := box.New(box.Options{
 		Options:           options,

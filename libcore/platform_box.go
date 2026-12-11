@@ -111,7 +111,9 @@ func (w *boxPlatformInterfaceWrapper) SendNotification(notification *platform.No
 }
 
 func (s *boxPlatformInterfaceWrapper) SystemCertificates() []string {
-	return getCustomCACerts()
+	// Return nil so sing-box loads x509.SystemCertPool() as its base system pool;
+	// optional private ca.pem certificates are appended via options.Certificate.Certificate.
+	return nil
 }
 
 // Android not using

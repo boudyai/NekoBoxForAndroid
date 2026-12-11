@@ -83,7 +83,10 @@ func NewHttpClient() HTTPClient {
 		client.tls.RootCAs = pool
 	}
 	client.h1h2Client.Transport = &client.h1h2Transport
-	client.h1h2Client.Timeout = 30 * time.Second
+	client.h1h2Transport.DialContext = (&net.Dialer{Timeout: 15 * time.Second}).DialContext
+	client.h1h2Transport.TLSHandshakeTimeout = 15 * time.Second
+	client.h1h2Transport.ResponseHeaderTimeout = 30 * time.Second
+	client.h1h2Transport.IdleConnTimeout = 30 * time.Second
 	client.h1h2Transport.TLSClientConfig = &client.tls
 	client.h1h2Transport.DisableKeepAlives = true
 	return client
@@ -268,17 +271,11 @@ func (c *closerReadCloser) Close() error {
 type requestFunc func(ctx context.Context) (response *http.Response, cleanup func(), err error)
 
 func (r *httpRequest) doH3Direct() (HTTPResponse, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-
 	type winner struct {
 		rsp     *http.Response
 		cleanup func()
+		cancel  context.CancelFunc
 	}
-	successCh := make(chan winner, 1)
-	var finalErr error
-	var failedCount atomic.Uint32
-	var successCount atomic.Uint32
-	var mu sync.Mutex
 
 	funcs := []requestFunc{
 		// Http(s) With Ech
@@ -287,7 +284,7 @@ func (r *httpRequest) doH3Direct() (HTTPResponse, error) {
 			tlsCfg := r.tls.Clone()
 			tr := &http.Transport{
 				DialTLSContext: func(dialCtx context.Context, network, addr string) (net.Conn, error) {
-					var d net.Dialer
+					d := net.Dialer{Timeout: 10 * time.Second}
 					c, err := d.DialContext(dialCtx, network, addr)
 					if err != nil {
 						return c, err
@@ -299,7 +296,9 @@ func (r *httpRequest) doH3Direct() (HTTPResponse, error) {
 					echTls := ech.NewECHClientConfig(domain, tlsCfg, gLocalDNSTransport)
 					return echTls.Client(dialCtx, c)
 				},
-				DisableKeepAlives: true,
+				TLSHandshakeTimeout:   10 * time.Second,
+				ResponseHeaderTimeout: 10 * time.Second,
+				DisableKeepAlives:     true,
 			}
 			echClient := &http.Client{Transport: tr}
 			rsp, err := echClient.Do(request)
@@ -334,13 +333,51 @@ func (r *httpRequest) doH3Direct() (HTTPResponse, error) {
 		funcs = funcs[:1]
 	}
 
+	branchCtxs := make([]context.Context, len(funcs))
+	branchCancels := make([]context.CancelFunc, len(funcs))
+	for i := range funcs {
+		branchCtxs[i], branchCancels[i] = context.WithCancel(context.Background())
+	}
+	cancelAll := func() {
+		for _, c := range branchCancels {
+			c()
+		}
+	}
+	cancelOthers := func(keepIdx int) {
+		for i, c := range branchCancels {
+			if i != keepIdx {
+				c()
+			}
+		}
+	}
+
+	successCh := make(chan winner, 1)
+	allDoneCh := make(chan struct{})
+	var allDoneOnce sync.Once
+	signalAllDone := func() { allDoneOnce.Do(func() { close(allDoneCh) }) }
+
+	// 0 = pending, 1 = won, 2 = failed/timed out
+	var raceState atomic.Int32
+	var failedCount atomic.Uint32
+	var mu sync.Mutex
+	var finalErr error
+
+	// Apply 10s race timeout only to receiving response headers; stop it once a winner claims.
+	headerTimer := time.AfterFunc(10*time.Second, func() {
+		if raceState.CompareAndSwap(0, 2) {
+			cancelAll()
+			signalAllDone()
+		}
+	})
+
 	for i, f := range funcs {
 		go func(idx int, fn requestFunc) {
 			defer device.DeferPanicToError("http", func(err error) { log.Println(err) })
 			defer func() {
-				if successCount.Load() == 0 {
-					if failedCount.Add(1) >= uint32(len(funcs)) {
-						cancel()
+				if failedCount.Add(1) >= uint32(len(funcs)) {
+					if raceState.CompareAndSwap(0, 2) {
+						headerTimer.Stop()
+						signalAllDone()
 					}
 				}
 			}()
@@ -353,7 +390,7 @@ func (r *httpRequest) doH3Direct() (HTTPResponse, error) {
 				t = "h3"
 			}
 
-			rsp, cleanup, err := fn(ctx)
+			rsp, cleanup, err := fn(branchCtxs[idx])
 			if rsp == nil || err != nil {
 				if rsp != nil && rsp.Body != nil {
 					_ = rsp.Body.Close()
@@ -379,42 +416,47 @@ func (r *httpRequest) doH3Direct() (HTTPResponse, error) {
 				return
 			}
 
-			select {
-			case successCh <- winner{rsp: rsp, cleanup: cleanup}:
-				successCount.Add(1)
-			default:
+			if raceState.CompareAndSwap(0, 1) {
+				headerTimer.Stop()
+				cancelOthers(idx)
+				successCh <- winner{rsp: rsp, cleanup: cleanup, cancel: branchCancels[idx]}
+			} else {
 				_ = rsp.Body.Close()
 				if cleanup != nil {
 					cleanup()
 				}
+				branchCancels[idx]()
 			}
 		}(i, f)
 	}
 
 	select {
 	case w := <-successCh:
-		if w.rsp.Body != nil && w.cleanup != nil {
+		if w.rsp.Body != nil {
 			w.rsp.Body = &closerReadCloser{
 				ReadCloser: w.rsp.Body,
 				onClose: func() {
-					w.cleanup()
-					cancel()
+					if w.cleanup != nil {
+						w.cleanup()
+					}
+					w.cancel()
 				},
 			}
 		} else {
 			if w.cleanup != nil {
 				w.cleanup()
 			}
-			cancel()
+			w.cancel()
 		}
 		return &httpResponse{Response: w.rsp}, nil
-	case <-ctx.Done():
-		cancel()
+	case <-allDoneCh:
+		headerTimer.Stop()
+		cancelAll()
 		mu.Lock()
 		err := finalErr
 		mu.Unlock()
 		if err == nil {
-			err = ctx.Err()
+			err = context.DeadlineExceeded
 		}
 		return nil, err
 	}

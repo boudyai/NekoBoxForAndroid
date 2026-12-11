@@ -255,6 +255,10 @@ func TestCustomCACertsPrivateStore(t *testing.T) {
 	}
 	pemBytes := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 
+	// Invalid PEM block must be rejected and must not overwrite valid loaded certs
+	badPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("not-a-valid-der-cert")})
+	updateRootCACerts(badPEM)
+
 	updateRootCACerts(pemBytes)
 	certs := getCustomCACerts()
 	if len(certs) != 1 {
@@ -262,5 +266,10 @@ func TestCustomCACertsPrivateStore(t *testing.T) {
 	}
 	if customRootCAsPool() == nil {
 		t.Fatalf("expected non-nil customRootCAsPool")
+	}
+	// SystemCertificates must return nil so sing-box preserves x509.SystemCertPool()
+	w := &boxPlatformInterfaceWrapper{}
+	if sys := w.SystemCertificates(); sys != nil {
+		t.Fatalf("expected SystemCertificates() == nil to preserve system root CAs, got %d certs", len(sys))
 	}
 }
