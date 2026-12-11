@@ -814,7 +814,7 @@ object RawUpdater : GroupUpdater() {
             maxAliasesForCollections = 50
             nestingDepthLimit = 50
             codePointLimit = 5 * 1024 * 1024
-            isAllowRecursiveKeys = false
+            allowRecursiveKeys = false
         }
         val safeConstructor = object : SafeConstructor(loaderOptions) {
             init {
