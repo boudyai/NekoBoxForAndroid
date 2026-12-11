@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.*
 import android.widget.Toast
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import io.nekohasekai.sagernet.Action
 import io.nekohasekai.sagernet.BootReceiver
@@ -266,6 +267,10 @@ class BaseService {
                 // change the state
                 data.notification?.destroy()
                 data.notification = null
+                runCatching {
+                    NotificationManagerCompat.from(this@Interface as Service)
+                        .cancel(ServiceNotification.notificationId)
+                }
                 data.changeState(State.Stopped, msg)
                 // stop the service if nothing has bound to it
                 if (restart) startRunner() else {

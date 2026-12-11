@@ -216,11 +216,12 @@ class MainActivity : ThemedActivity(),
                 }
                 return
             }
-            val subLink = group.subscription?.link
-            if (!subLink.isNullOrBlank() && !isAllowedSubscriptionUrl(subLink)) {
+            val sub = group.subscription
+            val subLink = sub?.link
+            if (group.type != GroupType.SUBSCRIPTION || sub == null || subLink.isNullOrBlank() || !isAllowedSubscriptionUrl(subLink)) {
                 onMainDispatcher {
                     if (!isFinishing && !isDestroyed) {
-                        alert("Invalid subscription URL scheme: $subLink").show()
+                        alert("Invalid subscription link in payload").show()
                     }
                 }
                 return

@@ -96,7 +96,7 @@ class TrafficLooper
         // for display
         val itemBypass = TrafficUpdater.TrafficLooperData(tag = TAG_BYPASS)
 
-        while (sc.isActive) {
+        while (currentCoroutineContext().isActive) {
             proxy = data.proxy
             if (proxy == null) {
                 delay(delayMs)
@@ -140,7 +140,7 @@ class TrafficLooper
             }
 
             trafficUpdater.updateAll()
-            if (!sc.isActive) return
+            if (!currentCoroutineContext().isActive) return
 
             // add all non-bypass to "main"
             var mainTxRate = 0L

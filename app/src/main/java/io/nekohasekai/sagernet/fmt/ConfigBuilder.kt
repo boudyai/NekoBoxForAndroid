@@ -694,6 +694,13 @@ fun buildConfig(
                 port = listOf(53)
                 action = "hijack-dns"
             })
+            if (isVPN && ipv6Mode == IPv6Mode.DISABLE) {
+                route.rules.add(0, Rule_DefaultOptions().apply {
+                    inbound = listOf("tun-in")
+                    ip_version = 6
+                    action = "reject"
+                })
+            }
             if (DataStore.bypassLanInCore) {
                 route.rules.add(Rule_DefaultOptions().apply {
                     outbound = TAG_BYPASS

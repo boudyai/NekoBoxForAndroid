@@ -109,13 +109,15 @@ class AssetsActivity : ThemedActivity() {
                 ?.substringAfter(':') ?: ""
 
             val fileName = File(rawName).name
-            if (fileName.isBlank() || fileName == "." || fileName == ".." || !fileName.endsWith(".db")) {
+            if (fileName.isBlank() || fileName == "." || fileName == ".." ||
+                fileName.contains('\u0000') || !fileName.endsWith(".db")
+            ) {
                 alert(getString(R.string.route_not_asset, rawName)).show()
                 return@registerForActivityResult
             }
-            val filesDir = (getExternalFilesDir(null) ?: filesDir).canonicalFile
-            val outFile = File(filesDir, fileName).canonicalFile
-            if (outFile.parentFile != filesDir) {
+            val filesDir = runCatching { (getExternalFilesDir(null) ?: filesDir).canonicalFile }.getOrNull()
+            val outFile = filesDir?.let { base -> runCatching { File(base, fileName).canonicalFile }.getOrNull() }
+            if (filesDir == null || outFile == null || outFile.parentFile != filesDir) {
                 alert(getString(R.string.route_not_asset, rawName)).show()
                 return@registerForActivityResult
             }

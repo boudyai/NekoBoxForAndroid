@@ -59,7 +59,7 @@ object RawUpdater : GroupUpdater() {
         } else {
 
             val response = Libcore.newHttpClient().apply {
-                if (subscription.updateWhenConnectedOnly) {
+                if (subscription.updateWhenConnectedOnly && (!byUser || DataStore.serviceState.connected)) {
                     strictSocks5(DataStore.mixedPort)
                 } else {
                     trySocks5(DataStore.mixedPort)

@@ -207,7 +207,9 @@ class RouteFragment : ToolbarFragment(R.layout.layout_route), Toolbar.OnMenuItem
             updated.clear()
             runOnDefaultDispatcher {
                 SagerDatabase.rulesDao.updateRules(toSave)
-                needReload()
+                onMainDispatcher {
+                    if (isAdded) needReload()
+                }
             }
         }
 

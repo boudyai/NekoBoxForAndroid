@@ -56,6 +56,9 @@ class ServiceNotification(
 
     var listenPostSpeed = SagerNet.power.isInteractive
     private var receiverRegistered = false
+    private val notifyLock = Any()
+    @Volatile
+    private var destroyed = false
 
     suspend fun postNotificationSpeedUpdate(stats: SpeedDisplayData) {
         useBuilder {
@@ -199,29 +202,66 @@ class ServiceNotification(
         val androidService = service as Service
         val notification = builder.build()
         if (Build.VERSION.SDK_INT >= 34) {
-            val fgsType = if (service is ProxyService) {
-                FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            if (service is ProxyService) {
+                androidService.startForeground(
+                    notificationId,
+                    notification,
+                    FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                )
             } else {
-                FOREGROUND_SERVICE_TYPE_SYSTEM_EXEMPTED
+                val hasVpnConsent = android.net.VpnService.prepare(androidService) == null
+                if (!hasVpnConsent) {
+                    androidService.startForeground(
+                        notificationId,
+                        notification,
+                        FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                    )
+                } else {
+                    try {
+                        androidService.startForeground(
+                            notificationId,
+                            notification,
+                            FOREGROUND_SERVICE_TYPE_SYSTEM_EXEMPTED
+                        )
+                    } catch (e: SecurityException) {
+                        Logs.w(e)
+                        androidService.startForeground(
+                            notificationId,
+                            notification,
+                            FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                        )
+                    }
+                }
             }
-            androidService.startForeground(notificationId, notification, fgsType)
         } else {
             androidService.startForeground(notificationId, notification)
         }
     }
 
     private suspend fun update() = useBuilder {
-        try {
-            NotificationManagerCompat.from(service as Service).notify(notificationId, it.build())
-        } catch (e: SecurityException) {
-            Logs.w(e)
+        val notification = it.build()
+        synchronized(notifyLock) {
+            if (destroyed) return@useBuilder
+            try {
+                NotificationManagerCompat.from(service as Service).notify(notificationId, notification)
+            } catch (e: SecurityException) {
+                Logs.w(e)
+            }
         }
     }
 
     fun destroy() {
         listenPostSpeed = false
-        runCatching {
-            (service as Service).stopForeground(Service.STOP_FOREGROUND_REMOVE)
+        val androidService = service as Service
+        synchronized(notifyLock) {
+            if (destroyed) return
+            destroyed = true
+            runCatching {
+                androidService.stopForeground(Service.STOP_FOREGROUND_REMOVE)
+            }
+            runCatching {
+                NotificationManagerCompat.from(androidService).cancel(notificationId)
+            }
         }
         if (receiverRegistered) {
             receiverRegistered = false
