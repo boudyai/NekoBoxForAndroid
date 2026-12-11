@@ -3,15 +3,15 @@ package moe.matsuri.nb4a;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonElement;
-import com.google.gson.JsonSerializationContext;
-import com.google.gson.JsonSerializer;
 import com.google.gson.ToNumberPolicy;
 import com.google.gson.TypeAdapter;
 import com.google.gson.TypeAdapterFactory;
 import com.google.gson.annotations.SerializedName;
 import com.google.gson.reflect.TypeToken;
+import com.google.gson.stream.JsonReader;
+import com.google.gson.stream.JsonWriter;
 
-import java.lang.reflect.Type;
+import java.io.IOException;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -22,8 +22,10 @@ public class SingBoxOptions {
 
     // base
 
+    private static final TypeAdapterFactory SINGBOX_OPTION_FACTORY = new SingBoxOptionTypeAdapterFactory();
+
     private static final Gson gsonSingbox = new GsonBuilder()
-            .registerTypeHierarchyAdapter(SingBoxOption.class, new SingBoxOptionSerializer())
+            .registerTypeAdapterFactory(SINGBOX_OPTION_FACTORY)
             .setPrettyPrinting()
             .setNumberToNumberStrategy(ToNumberPolicy.LONG_OR_DOUBLE)
             .setObjectToNumberStrategy(ToNumberPolicy.LONG_OR_DOUBLE)
@@ -65,33 +67,62 @@ public class SingBoxOptions {
         }
     }
 
-    // Custom serializer
-    public static class SingBoxOptionSerializer implements JsonSerializer<SingBoxOption> {
+    // Custom TypeAdapterFactory registered directly with Gson so getDelegateAdapter(this, type)
+    // skips this factory cleanly (Gson 2.11+ recurses infinitely when skipPast is unregistered).
+    public static class SingBoxOptionTypeAdapterFactory implements TypeAdapterFactory {
         @Override
-        public JsonElement serialize(SingBoxOption src, Type typeOfSrc, JsonSerializationContext context) {
-            // Obtain the original delegate (default serializer)
-            TypeAdapter<?> delegate = gsonSingbox.getDelegateAdapter(
-                    new TypeAdapterFactory() {
-                        @Override
-                        public <T> TypeAdapter<T> create(Gson gson, TypeToken<T> type) {
-                            return null; // Return null as a marker to skip this custom adapter
+        @SuppressWarnings("unchecked")
+        public <T> TypeAdapter<T> create(Gson gson, TypeToken<T> type) {
+            final Class<?> rawType = type.getRawType();
+            if (!SingBoxOption.class.isAssignableFrom(rawType)) {
+                return null;
+            }
+            final TypeAdapter<T> delegate = gson.getDelegateAdapter(this, type);
+            final TypeAdapter<JsonElement> elementAdapter = gson.getAdapter(JsonElement.class);
+
+            return new TypeAdapter<T>() {
+                @Override
+                public void write(JsonWriter out, T value) throws IOException {
+                    if (value == null) {
+                        out.nullValue();
+                        return;
+                    }
+                    if (value.getClass() != rawType) {
+                        ((TypeAdapter<Object>) gson.getAdapter(value.getClass())).write(out, value);
+                        return;
+                    }
+                    SingBoxOption src = (SingBoxOption) value;
+                    boolean hasMapOverrides = src._hack_config_map != null && !src._hack_config_map.isEmpty();
+                    boolean hasJsonOverrides = src._hack_custom_config != null && !src._hack_custom_config.trim().isEmpty();
+                    boolean isCustom = src instanceof CustomSingBoxOption;
+                    if (!isCustom && !hasMapOverrides && !hasJsonOverrides) {
+                        delegate.write(out, value);
+                        return;
+                    }
+                    Map<String, Object> map;
+                    if (isCustom) {
+                        map = ((CustomSingBoxOption) src).getBasicMap();
+                    } else {
+                        JsonElement tree = delegate.toJsonTree(value);
+                        map = gson.fromJson(tree, Map.class);
+                        if (map == null) {
+                            map = new HashMap<>();
                         }
-                    },
-                    TypeToken.get(src.getClass())
-            );
-            Map<String, Object> map;
-            if (src instanceof CustomSingBoxOption) {
-                map = ((CustomSingBoxOption) src).getBasicMap();
-            } else {
-                map = gsonSingbox.fromJson(((TypeAdapter<SingBoxOption>) delegate).toJson(src), Map.class);
-            }
-            if (src._hack_config_map != null && !src._hack_config_map.isEmpty()) {
-                Util.INSTANCE.mergeMap(map, src._hack_config_map);
-            }
-            if (src._hack_custom_config != null && !src._hack_custom_config.isBlank()) {
-                Util.INSTANCE.mergeJSON(map, src._hack_custom_config);
-            }
-            return gsonSingbox.toJsonTree(map);
+                    }
+                    if (hasMapOverrides) {
+                        Util.INSTANCE.mergeMap(map, src._hack_config_map);
+                    }
+                    if (hasJsonOverrides) {
+                        Util.INSTANCE.mergeJSON(map, src._hack_custom_config);
+                    }
+                    elementAdapter.write(out, gson.toJsonTree(map));
+                }
+
+                @Override
+                public T read(JsonReader in) throws IOException {
+                    return delegate.read(in);
+                }
+            };
         }
     }
 
