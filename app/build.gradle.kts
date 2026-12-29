@@ -10,6 +10,21 @@ plugins {
 setupApp()
 
 android {
+    defaultConfig {
+        resourceConfigurations += listOf(
+            "en",
+            "ar",
+            "es",
+            "fa",
+            "fr",
+            "nb-rNO",
+            "ru",
+            "tr",
+            "uk",
+            "zh-rCN",
+            "zh-rTW",
+        )
+    }
     compileOptions {
         isCoreLibraryDesugaringEnabled = true
     }
