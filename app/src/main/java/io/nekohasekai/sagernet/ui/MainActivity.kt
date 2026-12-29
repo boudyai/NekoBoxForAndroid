@@ -41,6 +41,7 @@ import io.nekohasekai.sagernet.fmt.KryoConverters
 import io.nekohasekai.sagernet.fmt.PluginEntry
 import io.nekohasekai.sagernet.group.GroupInterfaceAdapter
 import io.nekohasekai.sagernet.group.GroupUpdater
+import io.nekohasekai.sagernet.group.SubscriptionLinkParser
 import io.nekohasekai.sagernet.ktx.alert
 import io.nekohasekai.sagernet.ktx.isPlay
 import io.nekohasekai.sagernet.ktx.isPreview
@@ -145,7 +146,11 @@ class MainActivity : ThemedActivity(),
         })
 
         runOnDefaultDispatcher {
-            if (uri.scheme == "sn" && uri.host == "subscription" || uri.scheme == "clash") {
+            val rawUri = uri.toString()
+            if (uri.scheme == "sn" && uri.host == "subscription" ||
+                uri.scheme == "clash" ||
+                SubscriptionLinkParser.isSubscriptionDeepLink(rawUri)
+            ) {
                 importSubscription(uri)
             } else {
                 importProfile(uri)
@@ -164,22 +169,20 @@ class MainActivity : ThemedActivity(),
         private const val MAX_SUBSCRIPTION_ENCODED_QUERY_LENGTH = 64 * 1024
 
         internal fun isAllowedSubscriptionUrl(rawUrl: String): Boolean {
-            val parsed = runCatching { rawUrl.trim().toUri() }.getOrNull() ?: return false
-            val scheme = parsed.scheme?.lowercase() ?: return false
-            if (scheme != "http" && scheme != "https") return false
-            return !parsed.host.isNullOrBlank()
+            return SubscriptionLinkParser.isAllowedSubscriptionUrl(rawUrl)
         }
     }
 
     suspend fun importSubscription(uri: Uri) {
         val group: ProxyGroup
 
-        val url = uri.getQueryParameter("url")
-        if (!url.isNullOrBlank()) {
-            if (!isAllowedSubscriptionUrl(url)) {
+        val parsedLink = SubscriptionLinkParser.parseSubscriptionLink(uri.toString())
+        val rawUrlParam = parsedLink?.url ?: uri.getQueryParameter("url")
+        if (!rawUrlParam.isNullOrBlank()) {
+            if (!isAllowedSubscriptionUrl(rawUrlParam)) {
                 onMainDispatcher {
                     if (!isFinishing && !isDestroyed) {
-                        alert("Invalid subscription URL scheme: $url").show()
+                        alert("Invalid subscription URL scheme: $rawUrlParam").show()
                     }
                 }
                 return
@@ -189,8 +192,8 @@ class MainActivity : ThemedActivity(),
             group.subscription = subscription
 
             // cleartext format
-            subscription.link = url.trim()
-            group.name = uri.getQueryParameter("name")
+            subscription.link = rawUrlParam.trim()
+            group.name = parsedLink?.name ?: uri.getQueryParameter("name")
         } else {
             val data = uri.encodedQuery.takeIf { !it.isNullOrBlank() } ?: return
             if (data.length > MAX_SUBSCRIPTION_ENCODED_QUERY_LENGTH) {

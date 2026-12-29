@@ -14,6 +14,8 @@ import io.nekohasekai.sagernet.fmt.trojan.parseTrojan
 import io.nekohasekai.sagernet.fmt.tuic.parseTuic
 import io.nekohasekai.sagernet.fmt.trojan_go.parseTrojanGo
 import io.nekohasekai.sagernet.fmt.v2ray.parseV2Ray
+import io.nekohasekai.sagernet.fmt.wireguard.parseWireGuardUri
+import io.nekohasekai.sagernet.group.SubscriptionLinkParser
 import moe.matsuri.nb4a.proxy.anytls.parseAnytls
 import moe.matsuri.nb4a.utils.JavaUtil.gson
 import moe.matsuri.nb4a.utils.Util
@@ -104,116 +106,140 @@ fun String.decodeBase64UrlSafe(): String {
 class SubscriptionFoundException(val link: String) : RuntimeException()
 
 suspend fun parseProxies(text: String): List<AbstractBean> {
-    val links = text.split('\n').flatMap { it.trim().split(' ') }
-    val linksByLine = text.split('\n').map { it.trim() }
+    val cleanText = text.removePrefix("\uFEFF")
+    val links = cleanText.split('\n')
+        .map { it.trim() }
+        .filter { it.isNotEmpty() && !it.startsWith("#") && !it.startsWith("//") }
+        .flatMap { it.split(' ') }
+    val linksByLine = cleanText.split('\n')
+        .map { it.trim() }
+        .filter { it.isNotEmpty() && !it.startsWith("#") && !it.startsWith("//") }
 
     val entities = ArrayList<AbstractBean>()
     val entitiesByLine = ArrayList<AbstractBean>()
 
     fun String.parseLink(entities: ArrayList<AbstractBean>) {
-        if (startsWith("clash://install-config?") || startsWith("sn://subscription?")) {
-            throw SubscriptionFoundException(this)
+        val trimmed = this.trim()
+        if (trimmed.isEmpty()) return
+
+        if (trimmed.startsWith("sn://subscription?", ignoreCase = true) ||
+            trimmed.startsWith("sn://subscription/?", ignoreCase = true)
+        ) {
+            throw SubscriptionFoundException(trimmed)
+        }
+        if (SubscriptionLinkParser.isSubscriptionDeepLink(trimmed)) {
+            val parsed = SubscriptionLinkParser.parseSubscriptionLink(trimmed)
+            if (parsed != null) {
+                throw SubscriptionFoundException(SubscriptionLinkParser.toCanonicalDeepLink(parsed))
+            }
         }
 
-        if (startsWith("sn://")) {
-            Logs.d("Try parse universal link: $this")
+        if (trimmed.startsWith("sn://")) {
+            Logs.d("Try parse universal link: $trimmed")
             runCatching {
-                entities.add(parseUniversal(this))
+                entities.add(parseUniversal(trimmed))
             }.onFailure {
                 Logs.w(it)
             }
-        } else if (startsWith("socks://") || startsWith("socks4://") || startsWith("socks4a://") || startsWith(
+        } else if (trimmed.startsWith("socks://") || trimmed.startsWith("socks4://") || trimmed.startsWith("socks4a://") || trimmed.startsWith(
                 "socks5://"
             )
         ) {
-            Logs.d("Try parse socks link: $this")
+            Logs.d("Try parse socks link: $trimmed")
             runCatching {
-                entities.add(parseSOCKS(this))
+                entities.add(parseSOCKS(trimmed))
             }.onFailure {
                 Logs.w(it)
             }
-        } else if (matches("(http|https)://.*".toRegex())) {
-            Logs.d("Try parse http link: $this")
+        } else if (trimmed.matches("(?i)(http|https)://.*".toRegex())) {
+            Logs.d("Try parse http link: $trimmed")
             runCatching {
-                entities.add(parseHttp(this))
+                entities.add(parseHttp(trimmed))
             }.onFailure {
                 Logs.w(it)
                 val clashUrl = HttpUrl.Builder()
                     .scheme("https")
                     .host("install-config")
-                    .addQueryParameter("url", this)
+                    .addQueryParameter("url", trimmed)
                     .build()
                     .toString()
                     .replaceFirst("https://", "clash://")
                 throw (SubscriptionFoundException(clashUrl))
             }
-        } else if (startsWith("vmess://")) {
-            Logs.d("Try parse v2ray link: $this")
+        } else if (trimmed.startsWith("vmess://", ignoreCase = true)) {
+            Logs.d("Try parse v2ray link: $trimmed")
             runCatching {
-                entities.add(parseV2Ray(this))
+                entities.add(parseV2Ray(trimmed))
             }.onFailure {
                 Logs.w(it)
             }
-        } else if (startsWith("vless://")) {
-            Logs.d("Try parse vless link: $this")
+        } else if (trimmed.startsWith("vless://", ignoreCase = true)) {
+            Logs.d("Try parse vless link: $trimmed")
             runCatching {
-                entities.add(parseV2Ray(this))
+                entities.add(parseV2Ray(trimmed))
             }.onFailure {
                 Logs.w(it)
             }
-        } else if (startsWith("trojan://")) {
-            Logs.d("Try parse trojan link: $this")
+        } else if (trimmed.startsWith("trojan://", ignoreCase = true)) {
+            Logs.d("Try parse trojan link: $trimmed")
             runCatching {
-                entities.add(parseTrojan(this))
+                entities.add(parseTrojan(trimmed))
             }.onFailure {
                 Logs.w(it)
             }
-        } else if (startsWith("trojan-go://")) {
-            Logs.d("Try parse trojan-go link: $this")
+        } else if (trimmed.startsWith("trojan-go://", ignoreCase = true)) {
+            Logs.d("Try parse trojan-go link: $trimmed")
             runCatching {
-                entities.add(parseTrojanGo(this))
+                entities.add(parseTrojanGo(trimmed))
             }.onFailure {
                 Logs.w(it)
             }
-        } else if (startsWith("ss://")) {
-            Logs.d("Try parse shadowsocks link: $this")
+        } else if (trimmed.startsWith("ss://", ignoreCase = true)) {
+            Logs.d("Try parse shadowsocks link: $trimmed")
             runCatching {
-                entities.add(parseShadowsocks(this))
+                entities.add(parseShadowsocks(trimmed))
             }.onFailure {
                 Logs.w(it)
             }
-        } else if (startsWith("naive+")) {
-            Logs.d("Try parse naive link: $this")
+        } else if (trimmed.startsWith("naive+", ignoreCase = true)) {
+            Logs.d("Try parse naive link: $trimmed")
             runCatching {
-                entities.add(parseNaive(this))
+                entities.add(parseNaive(trimmed))
             }.onFailure {
                 Logs.w(it)
             }
-        } else if (startsWith("hysteria://")) {
-            Logs.d("Try parse hysteria1 link: $this")
+        } else if (trimmed.startsWith("hysteria://", ignoreCase = true)) {
+            Logs.d("Try parse hysteria1 link: $trimmed")
             runCatching {
-                entities.add(parseHysteria1(this))
+                entities.add(parseHysteria1(trimmed))
             }.onFailure {
                 Logs.w(it)
             }
-        } else if (startsWith("hysteria2://") || startsWith("hy2://")) {
-            Logs.d("Try parse hysteria2 link: $this")
+        } else if (trimmed.startsWith("hysteria2://", ignoreCase = true) || trimmed.startsWith("hy2://", ignoreCase = true)) {
+            Logs.d("Try parse hysteria2 link: $trimmed")
             runCatching {
-                entities.add(parseHysteria2(this))
+                entities.add(parseHysteria2(trimmed))
             }.onFailure {
                 Logs.w(it)
             }
-        } else if (startsWith("tuic://")) {
-            Logs.d("Try parse TUIC link: $this")
+        } else if (trimmed.startsWith("tuic://", ignoreCase = true)) {
+            Logs.d("Try parse TUIC link: $trimmed")
             runCatching {
-                entities.add(parseTuic(this))
+                entities.add(parseTuic(trimmed))
             }.onFailure {
                 Logs.w(it)
             }
-        } else if (startsWith("anytls://")) {
-            Logs.d("Try parse anytls link: $this")
+        } else if (trimmed.startsWith("anytls://", ignoreCase = true)) {
+            Logs.d("Try parse anytls link: $trimmed")
             runCatching {
-                entities.add(parseAnytls(this))
+                entities.add(parseAnytls(trimmed))
+            }.onFailure {
+                Logs.w(it)
+            }
+        } else if (trimmed.startsWith("wireguard://", ignoreCase = true) || trimmed.startsWith("wg://", ignoreCase = true)) {
+            Logs.d("Try parse wireguard link: $trimmed")
+            runCatching {
+                entities.add(parseWireGuardUri(trimmed))
             }.onFailure {
                 Logs.w(it)
             }

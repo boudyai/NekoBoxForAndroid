@@ -65,7 +65,10 @@ object Util {
 
         // Padding is handled automatically.
         // Replace URL-safe characters manually; avoid Base64.URL_SAFE to prevent garbled output on standard input.
-        val str = b.replace("-", "+").replace("_", "/")
+        val str = b.trim().replace("\r", "").replace("\n", "").replace(" ", "")
+            .replace("-", "+").replace("_", "/")
+        val padLen = (4 - (str.length % 4)) % 4
+        val padded = if (padLen == 0) str else str + "=".repeat(padLen)
 
         val flags = listOf(
             Base64.DEFAULT, // Multi-line
@@ -74,10 +77,15 @@ object Util {
 
         for (flag in flags) {
             try {
-                ret = Base64.decode(str, flag)
-            } catch (_: Exception) {
+                ret = Base64.decode(padded, flag)
+            } catch (_: Throwable) {
             }
             if (ret != null) return ret
+        }
+
+        try {
+            return java.util.Base64.getDecoder().decode(padded)
+        } catch (_: Throwable) {
         }
 
         throw IllegalStateException("Cannot decode base64")
