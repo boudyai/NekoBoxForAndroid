@@ -95,6 +95,16 @@ public class SOCKSBean extends AbstractBean {
         }
     }
 
+    @Override
+    public void applyFeatureSettings(AbstractBean other) {
+        super.applyFeatureSettings(other);
+        if (!(other instanceof SOCKSBean)) return;
+        SOCKSBean bean = (SOCKSBean) other;
+        if (Boolean.TRUE.equals(sUoT)) {
+            bean.sUoT = true;
+        }
+    }
+
     @NotNull
     @Override
     public SOCKSBean clone() {

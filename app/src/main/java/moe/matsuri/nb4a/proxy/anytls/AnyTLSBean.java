@@ -9,6 +9,7 @@ import org.jetbrains.annotations.NotNull;
 
 import io.nekohasekai.sagernet.fmt.AbstractBean;
 import io.nekohasekai.sagernet.fmt.KryoConverters;
+import moe.matsuri.nb4a.utils.JavaUtil;
 
 public class AnyTLSBean extends AbstractBean {
 
@@ -72,6 +73,22 @@ public class AnyTLSBean extends AbstractBean {
         utlsFingerprint = input.readString();
         allowInsecure = input.readBoolean();
         echConfig = input.readString();
+    }
+
+    @Override
+    public void applyFeatureSettings(AbstractBean other) {
+        super.applyFeatureSettings(other);
+        if (!(other instanceof AnyTLSBean)) return;
+        AnyTLSBean bean = (AnyTLSBean) other;
+        if (Boolean.TRUE.equals(allowInsecure)) {
+            bean.allowInsecure = true;
+        }
+        if (JavaUtil.isNotBlank(utlsFingerprint) && JavaUtil.isNullOrBlank(bean.utlsFingerprint)) {
+            bean.utlsFingerprint = utlsFingerprint;
+        }
+        if (JavaUtil.isNotBlank(echConfig) && JavaUtil.isNullOrBlank(bean.echConfig)) {
+            bean.echConfig = echConfig;
+        }
     }
 
     @NotNull

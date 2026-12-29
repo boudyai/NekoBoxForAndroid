@@ -3,6 +3,7 @@ package libcore
 import (
 	"crypto/x509"
 	"encoding/pem"
+	"libcore/ech"
 	"log"
 	"sync"
 )
@@ -44,6 +45,7 @@ func updateRootCACerts(pemBytes []byte) {
 	customCACertPEMs = parsed
 	customCARawPEM = validRaw
 	customCACertsMu.Unlock()
+	ech.SetRootCAs(customRootCAsPool())
 	log.Printf("private ca.pem loaded (%d certificate(s))", len(parsed))
 }
 

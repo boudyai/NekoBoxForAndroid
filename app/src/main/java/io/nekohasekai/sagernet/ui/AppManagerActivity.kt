@@ -4,9 +4,11 @@ import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.os.Bundle
 import android.text.TextUtils
+import android.util.LruCache
 import android.util.SparseBooleanArray
 import android.view.KeyEvent
 import android.view.Menu
@@ -22,6 +24,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.widget.addTextChangedListener
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.DefaultItemAnimator
+import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -36,15 +39,16 @@ import io.nekohasekai.sagernet.databinding.LayoutAppsItemBinding
 import io.nekohasekai.sagernet.ktx.Logs
 import io.nekohasekai.sagernet.ktx.app
 import io.nekohasekai.sagernet.ktx.crossFadeFrom
-import io.nekohasekai.sagernet.ktx.onMainDispatcher
-import io.nekohasekai.sagernet.ktx.runOnDefaultDispatcher
 import io.nekohasekai.sagernet.utils.PackageCache
 import io.nekohasekai.sagernet.widget.ListListener
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import moe.matsuri.nb4a.utils.NGUtil
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.coroutineContext
 
 class AppManagerActivity : ThemedActivity() {
@@ -52,6 +56,10 @@ class AppManagerActivity : ThemedActivity() {
         @SuppressLint("StaticFieldLeak")
         private var instance: AppManagerActivity? = null
         private const val SWITCH = "switch"
+        private const val SAVE_DEBOUNCE_MS = 300L
+        private const val FALLBACK_DRAWABLE_KB = 64
+        private const val MIN_ICON_CACHE_KB = 2048
+        private const val MAX_ICON_CACHE_KB = 8192
 
         private val cachedApps
             get() = run {
@@ -63,13 +71,27 @@ class AppManagerActivity : ThemedActivity() {
     }
 
     private class ProxiedApp(
-        private val pm: PackageManager, private val appInfo: ApplicationInfo,
+        private val pm: PackageManager,
+        private val appInfo: ApplicationInfo,
         val packageName: String,
     ) {
-        val name: CharSequence = appInfo.loadLabel(pm)    // cached for sorting
-        val icon: Drawable get() = appInfo.loadIcon(pm)
+        val name: CharSequence = appInfo.loadLabel(pm) // cached for sorting
         val uid get() = appInfo.uid
         val sys get() = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+
+        fun loadIcon(): Drawable = appInfo.loadIcon(pm)
+    }
+
+    private val iconCache: LruCache<String, Drawable> by lazy {
+        val cacheSizeKb = (Runtime.getRuntime().maxMemory() / 1024L / 16L)
+            .toInt()
+            .coerceIn(MIN_ICON_CACHE_KB, MAX_ICON_CACHE_KB)
+        object : LruCache<String, Drawable>(cacheSizeKb) {
+            override fun sizeOf(key: String, value: Drawable): Int {
+                val bitmapKb = (value as? BitmapDrawable)?.bitmap?.allocationByteCount?.div(1024)
+                return (bitmapKb ?: FALLBACK_DRAWABLE_KB).coerceAtLeast(1)
+            }
+        }
     }
 
     private inner class AppViewHolder(val binding: LayoutAppsItemBinding) : RecyclerView.ViewHolder(
@@ -77,6 +99,8 @@ class AppManagerActivity : ThemedActivity() {
     ),
         View.OnClickListener {
         private lateinit var item: ProxiedApp
+        private var iconJob: Job? = null
+        private var boundPackageName: String? = null
 
         init {
             binding.root.setOnClickListener(this)
@@ -84,10 +108,40 @@ class AppManagerActivity : ThemedActivity() {
 
         fun bind(app: ProxiedApp) {
             item = app
-            binding.itemicon.setImageDrawable(app.icon)
+            boundPackageName = app.packageName
+            binding.itemicon.tag = app.packageName
+            iconJob?.cancel()
+            iconJob = null
+
+            val cachedIcon = iconCache.get(app.packageName)
+            if (cachedIcon != null) {
+                binding.itemicon.setImageDrawable(cachedIcon)
+            } else {
+                binding.itemicon.setImageDrawable(null)
+                val targetPackage = app.packageName
+                iconJob = lifecycleScope.launch {
+                    val loaded = withContext(Dispatchers.IO) {
+                        runCatching { app.loadIcon() }.getOrNull()
+                    }
+                    if (loaded != null) {
+                        iconCache.put(targetPackage, loaded)
+                        if (boundPackageName == targetPackage && binding.itemicon.tag == targetPackage) {
+                            binding.itemicon.setImageDrawable(loaded)
+                        }
+                    }
+                }
+            }
+
             binding.title.text = app.name
             binding.desc.text = "${app.packageName} (${app.uid})"
             binding.itemcheck.isChecked = isProxiedApp(app)
+        }
+
+        fun cancelIconLoad() {
+            iconJob?.cancel()
+            iconJob = null
+            boundPackageName = null
+            binding.itemicon.tag = null
         }
 
         fun handlePayload(payloads: List<String>) {
@@ -95,25 +149,49 @@ class AppManagerActivity : ThemedActivity() {
         }
 
         override fun onClick(v: View?) {
-            if (isProxiedApp(item)) proxiedUids.delete(item.uid) else proxiedUids[item.uid] = true
-            DataStore.individual = apps.filter { isProxiedApp(it) }
-                .joinToString("\n") { it.packageName }
-
-            appsAdapter.notifyItemRangeChanged(0, appsAdapter.itemCount, SWITCH)
+            val targetUid = item.uid
+            if (isProxiedApp(item)) proxiedUids.delete(targetUid) else proxiedUids[targetUid] = true
+            scheduleSaveIndividual()
+            appsAdapter.notifyUidChanged(targetUid)
         }
     }
 
     private inner class AppsAdapter : RecyclerView.Adapter<AppViewHolder>(),
         Filterable,
         FastScrollRecyclerView.SectionedAdapter {
-        var filteredApps = apps
+        var filteredApps: List<ProxiedApp> = emptyList()
+        private var filteredCheckedStates: BooleanArray = BooleanArray(0)
 
-        suspend fun reload() {
+        fun notifyUidChanged(targetUid: Int) {
+            for (index in filteredApps.indices) {
+                if (filteredApps[index].uid == targetUid) {
+                    val checked = isProxiedApp(filteredApps[index])
+                    if (index < filteredCheckedStates.size) {
+                        filteredCheckedStates[index] = checked
+                    }
+                    notifyItemChanged(index, SWITCH)
+                }
+            }
+        }
+
+        fun syncAllCheckedStates() {
+            for (index in filteredApps.indices) {
+                val checked = isProxiedApp(filteredApps[index])
+                if (index >= filteredCheckedStates.size || filteredCheckedStates[index] != checked) {
+                    if (index < filteredCheckedStates.size) {
+                        filteredCheckedStates[index] = checked
+                    }
+                    notifyItemChanged(index, SWITCH)
+                }
+            }
+        }
+
+        suspend fun reload(selectedSnapshot: Set<Int>) {
             PackageCache.reload()
             apps = cachedApps.mapNotNull { (packageName, packageInfo) ->
                 coroutineContext[Job]!!.ensureActive()
                 packageInfo.applicationInfo?.let { ProxiedApp(packageManager, it, packageName) }
-            }.sortedWith(compareBy({ !isProxiedApp(it) }, { it.name.toString() }))
+            }.sortedWith(compareBy({ it.uid !in selectedSnapshot }, { it.name.toString() }))
         }
 
         override fun onBindViewHolder(holder: AppViewHolder, position: Int) =
@@ -128,6 +206,11 @@ class AppManagerActivity : ThemedActivity() {
             onBindViewHolder(holder, position)
         }
 
+        override fun onViewRecycled(holder: AppViewHolder) {
+            holder.cancelIconLoad()
+            super.onViewRecycled(holder)
+        }
+
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): AppViewHolder =
             AppViewHolder(LayoutAppsItemBinding.inflate(layoutInflater, parent, false))
 
@@ -135,20 +218,50 @@ class AppManagerActivity : ThemedActivity() {
 
         private val filterImpl = object : Filter() {
             override fun performFiltering(constraint: CharSequence) = FilterResults().apply {
-                var filteredApps = if (constraint.isEmpty()) apps else apps.filter {
+                val source = apps
+                var result = if (constraint.isEmpty()) source else source.filter {
                     it.name.contains(constraint, true) || it.packageName.contains(
                         constraint, true
                     ) || it.uid.toString().contains(constraint)
                 }
-                if (!sysApps) filteredApps = filteredApps.filter { !it.sys }
-                count = filteredApps.size
-                values = filteredApps
+                if (!sysApps) result = result.filter { !it.sys }
+                count = result.size
+                values = result
             }
 
             override fun publishResults(constraint: CharSequence, results: FilterResults) {
                 @Suppress("UNCHECKED_CAST")
-                filteredApps = results.values as List<ProxiedApp>
-                notifyDataSetChanged()
+                val newList = (results.values as? List<ProxiedApp>) ?: emptyList()
+                val oldList = filteredApps
+                val oldChecked = filteredCheckedStates
+                val newChecked = BooleanArray(newList.size) { idx -> isProxiedApp(newList[idx]) }
+                val diff = DiffUtil.calculateDiff(object : DiffUtil.Callback() {
+                    override fun getOldListSize(): Int = oldList.size
+                    override fun getNewListSize(): Int = newList.size
+                    override fun areItemsTheSame(oldItemPosition: Int, newItemPosition: Int): Boolean =
+                        oldList[oldItemPosition].packageName == newList[newItemPosition].packageName
+
+                    override fun areContentsTheSame(oldItemPosition: Int, newItemPosition: Int): Boolean {
+                        val oldItem = oldList[oldItemPosition]
+                        val newItem = newList[newItemPosition]
+                        return oldItem.uid == newItem.uid &&
+                            oldItem.name == newItem.name &&
+                            oldChecked[oldItemPosition] == newChecked[newItemPosition]
+                    }
+
+                    override fun getChangePayload(oldItemPosition: Int, newItemPosition: Int): Any? {
+                        val oldItem = oldList[oldItemPosition]
+                        val newItem = newList[newItemPosition]
+                        return if (oldItem.uid == newItem.uid && oldItem.name == newItem.name) {
+                            SWITCH
+                        } else {
+                            null
+                        }
+                    }
+                })
+                filteredApps = newList
+                filteredCheckedStates = newChecked
+                diff.dispatchUpdatesTo(this@AppsAdapter)
             }
         }
 
@@ -157,7 +270,6 @@ class AppManagerActivity : ThemedActivity() {
         override fun getSectionName(position: Int): String {
             return filteredApps[position].name.firstOrNull()?.toString() ?: ""
         }
-
     }
 
     private val loading by lazy { findViewById<View>(R.id.loading) }
@@ -165,14 +277,68 @@ class AppManagerActivity : ThemedActivity() {
     private lateinit var binding: LayoutAppsBinding
     private val proxiedUids = SparseBooleanArray()
     private var loader: Job? = null
+    private var saveJob: Job? = null
+    private val saveGeneration = AtomicLong(0L)
+    private val persistedGeneration = AtomicLong(0L)
+    private val saveLock = Any()
+
+    @Volatile
     private var apps = emptyList<ProxiedApp>()
     private val appsAdapter = AppsAdapter()
 
+    private fun snapshotSelectedUids(): Set<Int> {
+        val selected = HashSet<Int>(proxiedUids.size())
+        for (i in 0 until proxiedUids.size()) {
+            if (proxiedUids.valueAt(i)) {
+                selected.add(proxiedUids.keyAt(i))
+            }
+        }
+        return selected
+    }
+
+    private fun buildIndividualString(selectedUids: Set<Int> = snapshotSelectedUids()): String {
+        return apps.asSequence()
+            .filter { it.uid in selectedUids }
+            .joinToString("\n") { it.packageName }
+    }
+
+    private fun scheduleSaveIndividual() {
+        val targetGen = saveGeneration.incrementAndGet()
+        saveJob?.cancel()
+        saveJob = lifecycleScope.launch {
+            delay(SAVE_DEBOUNCE_MS)
+            if (saveGeneration.get() != targetGen) return@launch
+            val payload = buildIndividualString()
+            withContext(Dispatchers.IO) {
+                synchronized(saveLock) {
+                    if (saveGeneration.get() == targetGen) {
+                        DataStore.individual = payload
+                        persistedGeneration.set(targetGen)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun flushPendingSaveSync() {
+        saveJob?.cancel()
+        saveJob = null
+        if (persistedGeneration.get() >= saveGeneration.get()) return
+        val targetGen = saveGeneration.incrementAndGet()
+        val payload = buildIndividualString()
+        synchronized(saveLock) {
+            if (saveGeneration.get() == targetGen) {
+                DataStore.individual = payload
+                persistedGeneration.set(targetGen)
+            }
+        }
+    }
+
     private fun initProxiedUids(str: String = DataStore.individual) {
         proxiedUids.clear()
-        val apps = cachedApps
+        val cached = cachedApps
         for (line in str.lineSequence()) {
-            val app = (apps[line] ?: continue)
+            val app = cached[line] ?: continue
             val uid = app.applicationInfo?.uid ?: continue
             proxiedUids[uid] = true
         }
@@ -183,10 +349,11 @@ class AppManagerActivity : ThemedActivity() {
     @UiThread
     private fun loadApps() {
         loader?.cancel()
-        loader = lifecycleScope.launchWhenCreated {
+        val selectedSnapshot = snapshotSelectedUids()
+        loader = lifecycleScope.launch {
             loading.crossFadeFrom(binding.list)
             val adapter = binding.list.adapter as AppsAdapter
-            withContext(Dispatchers.IO) { adapter.reload() }
+            withContext(Dispatchers.IO) { adapter.reload(selectedSnapshot) }
             adapter.filter.filter(binding.search.text?.toString() ?: "")
             if (apps.isEmpty()) {
                 binding.list.visibility = View.GONE
@@ -226,6 +393,7 @@ class AppManagerActivity : ThemedActivity() {
         binding.bypassGroup.setOnCheckedChangeListener { _, checkedId ->
             when (checkedId) {
                 R.id.appProxyModeDisable -> {
+                    flushPendingSaveSync()
                     DataStore.proxyApps = false
                     finish()
                 }
@@ -257,6 +425,7 @@ class AppManagerActivity : ThemedActivity() {
         loadApps()
     }
 
+    @Volatile
     private var sysApps = true
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
@@ -264,41 +433,53 @@ class AppManagerActivity : ThemedActivity() {
         return true
     }
 
+    private fun persistAndResortOnSelectionBulkChange() {
+        saveJob?.cancel()
+        val targetGen = saveGeneration.incrementAndGet()
+        val selectedSnapshot = snapshotSelectedUids()
+        val currentApps = apps
+        val payload = buildIndividualString(selectedSnapshot)
+
+        saveJob = lifecycleScope.launch {
+            val sorted = withContext(Dispatchers.IO) {
+                synchronized(saveLock) {
+                    if (saveGeneration.get() == targetGen) {
+                        DataStore.individual = payload
+                        persistedGeneration.set(targetGen)
+                    }
+                }
+                currentApps.sortedWith(compareBy({ it.uid !in selectedSnapshot }, { it.name.toString() }))
+            }
+            if (saveGeneration.get() == targetGen) {
+                apps = sorted
+                appsAdapter.filter.filter(binding.search.text?.toString() ?: "")
+            }
+        }
+    }
+
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
         when (item.itemId) {
             R.id.action_invert_selections -> {
-                runOnDefaultDispatcher {
-                    val proxiedUidsOld = proxiedUids.clone()
-                    for (app in apps) {
-                        if (proxiedUidsOld.contains(app.uid)) {
-                            proxiedUids.delete(app.uid)
-                        } else {
-                            proxiedUids[app.uid] = true
-                        }
-                    }
-                    DataStore.individual = apps.filter { isProxiedApp(it) }
-                        .joinToString("\n") { it.packageName }
-                    apps = apps.sortedWith(compareBy({ !isProxiedApp(it) }, { it.name.toString() }))
-                    onMainDispatcher {
-                        appsAdapter.filter.filter(binding.search.text?.toString() ?: "")
+                val proxiedUidsOld = proxiedUids.clone()
+                for (app in apps) {
+                    if (proxiedUidsOld.contains(app.uid)) {
+                        proxiedUids.delete(app.uid)
+                    } else {
+                        proxiedUids[app.uid] = true
                     }
                 }
-
+                persistAndResortOnSelectionBulkChange()
                 return true
             }
 
             R.id.action_clear_selections -> {
-                runOnDefaultDispatcher {
-                    proxiedUids.clear()
-                    DataStore.individual = ""
-                    apps = apps.sortedWith(compareBy({ !isProxiedApp(it) }, { it.name.toString() }))
-                    onMainDispatcher {
-                        appsAdapter.filter.filter(binding.search.text?.toString() ?: "")
-                    }
-                }
+                proxiedUids.clear()
+                persistAndResortOnSelectionBulkChange()
+                return true
             }
 
             R.id.action_export_clipboard -> {
+                flushPendingSaveSync()
                 val success =
                     SagerNet.trySetPrimaryClip("${DataStore.bypass}\n${DataStore.individual}")
                 Snackbar.make(
@@ -315,18 +496,26 @@ class AppManagerActivity : ThemedActivity() {
                 if (!proxiedAppString.isNullOrEmpty()) {
                     val i = proxiedAppString.indexOf('\n')
                     try {
-                        val (enabled, apps) = if (i < 0) {
+                        val (enabled, importedApps) = if (i < 0) {
                             proxiedAppString to ""
                         } else proxiedAppString.substring(
                             0, i
                         ) to proxiedAppString.substring(i + 1)
+                        saveJob?.cancel()
+                        saveJob = null
+                        val targetGen = saveGeneration.incrementAndGet()
                         binding.bypassGroup.check(if (enabled.toBoolean()) R.id.appProxyModeBypass else R.id.appProxyModeOn)
-                        DataStore.individual = apps
+                        synchronized(saveLock) {
+                            if (saveGeneration.get() == targetGen) {
+                                DataStore.individual = importedApps
+                                persistedGeneration.set(targetGen)
+                            }
+                        }
                         Snackbar.make(
                             binding.list, R.string.action_import_msg, Snackbar.LENGTH_LONG
                         ).show()
-                        initProxiedUids(apps)
-                        appsAdapter.notifyItemRangeChanged(0, appsAdapter.itemCount, SWITCH)
+                        initProxiedUids(importedApps)
+                        appsAdapter.syncAllCheckedStates()
                         return true
                     } catch (_: IllegalArgumentException) {
                     }
@@ -363,10 +552,7 @@ class AppManagerActivity : ThemedActivity() {
                             }
                         }
                     }
-                    DataStore.individual =
-                        apps.filter { isProxiedApp(it) }.joinToString("\n") { it.packageName }
-                    apps = apps.sortedWith(compareBy({ !isProxiedApp(it) }, { it.name.toString() }))
-                    appsAdapter.filter.filter(binding.search.text?.toString() ?: "")
+                    persistAndResortOnSelectionBulkChange()
                 } catch (e: Exception) {
                     Logs.e(e)
                 }
@@ -398,9 +584,21 @@ class AppManagerActivity : ThemedActivity() {
         if (binding.toolbar.isOverflowMenuShowing) binding.toolbar.hideOverflowMenu() else binding.toolbar.showOverflowMenu()
     } else super.onKeyUp(keyCode, event)
 
+    override fun onPause() {
+        flushPendingSaveSync()
+        super.onPause()
+    }
+
+    override fun onStop() {
+        flushPendingSaveSync()
+        super.onStop()
+    }
+
     override fun onDestroy() {
+        flushPendingSaveSync()
         instance = null
         loader?.cancel()
+        iconCache.evictAll()
         super.onDestroy()
     }
 }

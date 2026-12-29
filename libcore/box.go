@@ -211,7 +211,7 @@ func NewSingBoxInstance(config string, localTransport LocalDNSTransport) (b *Box
 	)
 	ctx = service.ContextWithDefaultRegistry(ctx)
 	ctx = pause.WithDefaultManager(ctx)
-	service.MustRegister[adapter.PlatformInterface](ctx, boxPlatformInterfaceInstance)
+	service.MustRegister[adapter.PlatformInterface](ctx, newBoxPlatformInterface(getIntfBox()))
 
 	historyStorage := urltest.NewHistoryStorage()
 	ctx = service.ContextWithPtr(ctx, historyStorage)
@@ -439,7 +439,9 @@ func goServeProtectLocked(start bool) {
 	}
 	if start {
 		protectCloser = protect_server.ServeProtect("protect_path", false, 0, func(fd int) {
-			_ = intfBox.AutoDetectInterfaceControl(int32(fd))
+			if iif := getIntfBox(); iif != nil {
+				_ = iif.AutoDetectInterfaceControl(int32(fd))
+			}
 		})
 	}
 }

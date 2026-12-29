@@ -48,17 +48,20 @@
 
         <ImageView
             android:id="@+id/action_tab"
-            android:layout_width="36dp"
-            android:layout_height="36dp"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
             android:background="?attr/selectableItemBackgroundBorderless"
-            android:padding="8dp"
+            android:clickable="true"
+            android:contentDescription="@string/editor_action_tab"
+            android:focusable="true"
+            android:padding="12dp"
             android:src="@drawable/baseline_keyboard_tab_24"
             app:tint="?colorOnPrimary" />
 
         <moe.matsuri.nb4a.ui.ExtendedKeyboard
             android:id="@+id/extended_keyboard"
             android:layout_width="0dp"
-            android:layout_height="36dp"
+            android:layout_height="48dp"
             android:layout_weight="1"
             android:background="?attr/colorPrimary"
             android:orientation="horizontal"
@@ -68,31 +71,39 @@
 
         <ImageView
             android:id="@+id/action_undo"
-            android:layout_width="36dp"
-            android:layout_height="36dp"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
             android:background="?attr/selectableItemBackgroundBorderless"
-            android:padding="8dp"
+            android:clickable="true"
+            android:contentDescription="@string/undo"
+            android:focusable="true"
+            android:padding="12dp"
             android:src="@drawable/baseline_undo_24"
             app:tint="?colorOnPrimary" />
 
         <ImageView
             android:id="@+id/action_redo"
-            android:layout_width="36dp"
-            android:layout_height="36dp"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
             android:background="?attr/selectableItemBackgroundBorderless"
-            android:padding="8dp"
+            android:clickable="true"
+            android:contentDescription="@string/editor_action_redo"
+            android:focusable="true"
+            android:padding="12dp"
             android:src="@drawable/baseline_redo_24"
             app:tint="?colorOnPrimary" />
 
         <ImageView
             android:id="@+id/action_format"
-            android:layout_width="36dp"
-            android:layout_height="36dp"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
             android:background="?attr/selectableItemBackgroundBorderless"
-            android:padding="8dp"
+            android:clickable="true"
+            android:contentDescription="@string/editor_action_format"
+            android:focusable="true"
+            android:padding="12dp"
             android:src="@drawable/ic_baseline_format_align_left_24"
             app:tint="?colorOnPrimary" />
-
     </LinearLayout>
 
 </LinearLayout>

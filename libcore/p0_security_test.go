@@ -169,20 +169,27 @@ func (f *fakeBoxPlatform) PackageNameByUid(uid int32) (string, error) {
 }
 func (f *fakeBoxPlatform) UIDByPackageName(packageName string) (int32, error) { return 0, nil }
 func (f *fakeBoxPlatform) WIFIState() string                                  { return f.wifi }
+func (f *fakeBoxPlatform) StartDefaultInterfaceMonitor(listener InterfaceUpdateListener) error {
+	return nil
+}
+func (f *fakeBoxPlatform) CloseDefaultInterfaceMonitor(listener InterfaceUpdateListener) error {
+	return nil
+}
+func (f *fakeBoxPlatform) GetInterfaces() (string, error) { return "[]", nil }
 
 func TestFindProcessInfoRejectsInvalidUidAndReadWifiNoPanic(t *testing.T) {
-	prevIntf := intfBox
+	prevIntf := getIntfBox()
 	prevUseProcfs := useProcfs
 	defer func() {
-		intfBox = prevIntf
+		setIntfBox(prevIntf)
 		useProcfs = prevUseProcfs
 	}()
 
 	fake := &fakeBoxPlatform{uid: -1, wifi: "malformed-no-comma"}
-	intfBox = fake
+	setIntfBox(fake)
 	useProcfs = false
 
-	w := &boxPlatformInterfaceWrapper{}
+	w := newBoxPlatformInterface(fake)
 	info, err := w.FindConnectionOwner(&adapter.FindConnectionOwnerRequest{
 		IpProtocol:         6, // TCP
 		SourceAddress:      "127.0.0.1",

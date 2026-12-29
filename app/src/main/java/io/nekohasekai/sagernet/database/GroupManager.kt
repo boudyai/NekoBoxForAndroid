@@ -59,12 +59,102 @@ object GroupManager {
         iterator { groupUpdated(groupId) }
     }
 
-    fun rearrange(groupId: Long) {
-        val entities = SagerDatabase.proxyDao.getByGroup(groupId)
+    internal fun computeRearrangedUpdates(entities: List<ProxyEntity>): List<ProxyEntity> {
+        val changed = ArrayList<ProxyEntity>()
         for (index in entities.indices) {
-            entities[index].userOrder = (index + 1).toLong()
+            val expectedOrder = (index + 1).toLong()
+            val entity = entities[index]
+            if (entity.userOrder != expectedOrder) {
+                entity.userOrder = expectedOrder
+                changed.add(entity)
+            }
         }
-        SagerDatabase.proxyDao.updateProxy(entities)
+        return changed
+    }
+
+    internal fun rearrangeGroupsInTransaction(
+        groupIds: Collection<Long>,
+        runInTransaction: (() -> Unit) -> Unit,
+        loadByGroup: (Long) -> List<ProxyEntity>,
+        updateChanged: (List<ProxyEntity>) -> Unit,
+    ) {
+        val uniqueGroupIds = groupIds.distinct()
+        if (uniqueGroupIds.isEmpty()) return
+        runInTransaction {
+            for (groupId in uniqueGroupIds) {
+                val changed = computeRearrangedUpdates(loadByGroup(groupId))
+                if (changed.isNotEmpty()) {
+                    updateChanged(changed)
+                }
+            }
+        }
+    }
+
+    internal fun deleteAndRearrangeInTransaction(
+        profiles: List<ProxyEntity>,
+        runInTransaction: (() -> Unit) -> Unit,
+        deleteBatch: (List<ProxyEntity>) -> Int,
+        loadByGroup: (Long) -> List<ProxyEntity>,
+        updateChanged: (List<ProxyEntity>) -> Unit,
+    ): Int {
+        if (profiles.isEmpty()) return 0
+        val affectedGroups = profiles.mapTo(LinkedHashSet()) { it.groupId }
+        var deletedCount = 0
+        runInTransaction {
+            deletedCount = deleteBatch(profiles)
+            if (deletedCount > 0) {
+                for (groupId in affectedGroups) {
+                    val changed = computeRearrangedUpdates(loadByGroup(groupId))
+                    if (changed.isNotEmpty()) {
+                        updateChanged(changed)
+                    }
+                }
+            }
+        }
+        return deletedCount
+    }
+
+    fun rearrange(groupId: Long) {
+        rearrangeGroupsInTransaction(
+            groupIds = listOf(groupId),
+            runInTransaction = { block -> SagerDatabase.instance.runInTransaction(block) },
+            loadByGroup = { id -> SagerDatabase.proxyDao.getByGroup(id) },
+            updateChanged = { changed -> SagerDatabase.proxyDao.updateProxy(changed) },
+        )
+    }
+
+    fun updateOrderInTransaction(entities: Collection<ProxyEntity>) {
+        val toUpdate = entities.toList()
+        if (toUpdate.isEmpty()) return
+        SagerDatabase.instance.runInTransaction {
+            SagerDatabase.proxyDao.updateProxy(toUpdate)
+        }
+    }
+
+    suspend fun deleteProfilesAndRearrange(
+        profiles: Collection<ProxyEntity>,
+        notifyRemoved: Boolean = true,
+    ) {
+        val batch = profiles.toList()
+        if (batch.isEmpty()) return
+        val deletedCount = deleteAndRearrangeInTransaction(
+            profiles = batch,
+            runInTransaction = { block -> SagerDatabase.instance.runInTransaction(block) },
+            deleteBatch = { list -> SagerDatabase.proxyDao.deleteProxy(list) },
+            loadByGroup = { groupId -> SagerDatabase.proxyDao.getByGroup(groupId) },
+            updateChanged = { changed -> SagerDatabase.proxyDao.updateProxy(changed) },
+        )
+        if (deletedCount == 0) return
+
+        val deletedIds = batch.mapTo(HashSet(batch.size)) { it.id }
+        if (DataStore.selectedProxy in deletedIds) {
+            DataStore.selectedProxy = 0L
+        }
+        if (notifyRemoved) {
+            for (profile in batch) {
+                ProfileManager.iterator { onRemoved(profile.groupId, profile.id) }
+            }
+        }
     }
 
     suspend fun postUpdate(group: ProxyGroup) {

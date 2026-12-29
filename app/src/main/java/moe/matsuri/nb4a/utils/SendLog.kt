@@ -57,13 +57,13 @@ object SendLog {
         )
     }
 
+    val nekoLogFile: File
+        get() = File(SagerNet.application.cacheDir, "neko.log")
+
     // Get log bytes from neko.log
     fun getNekoLog(max: Long): ByteArray {
         return try {
-            val file = File(
-                SagerNet.application.cacheDir,
-                "neko.log"
-            )
+            val file = nekoLogFile
             val len = file.length()
             val stream = FileInputStream(file)
             if (max in 1 until len) {

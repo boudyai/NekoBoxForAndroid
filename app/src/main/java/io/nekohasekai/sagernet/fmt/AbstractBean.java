@@ -152,4 +152,14 @@ public abstract class AbstractBean extends Serializable {
     public String toString() {
         return getClass().getSimpleName() + " " + JavaUtil.gson.toJson(this);
     }
+
+    public void applyFeatureSettings(AbstractBean other) {
+        if (other == null) return;
+        if (JavaUtil.isNotBlank(customOutboundJson) && JavaUtil.isNullOrBlank(other.customOutboundJson)) {
+            other.customOutboundJson = customOutboundJson;
+        }
+        if (JavaUtil.isNotBlank(customConfigJson) && JavaUtil.isNullOrBlank(other.customConfigJson)) {
+            other.customConfigJson = customConfigJson;
+        }
+    }
 }

@@ -146,6 +146,16 @@ public class TrojanGoBean extends AbstractBean {
         }
     }
 
+    @Override
+    public void applyFeatureSettings(AbstractBean other) {
+        super.applyFeatureSettings(other);
+        if (!(other instanceof TrojanGoBean)) return;
+        TrojanGoBean bean = (TrojanGoBean) other;
+        if (Boolean.TRUE.equals(allowInsecure)) {
+            bean.allowInsecure = true;
+        }
+    }
+
     @NotNull
     @Override
     public TrojanGoBean clone() {
