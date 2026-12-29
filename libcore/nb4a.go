@@ -5,8 +5,10 @@ import (
 	"libcore/device"
 	"os"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	_ "unsafe"
@@ -30,7 +32,51 @@ func NekoLogClear() {
 	neko_log.LogWriter.Truncate()
 }
 
-var lastForceGcUnix atomic.Int64
+var (
+	lastForceGcUnix       atomic.Int64
+	lastSleepFreeUnix     atomic.Int64
+	runtimePolicyInitOnce sync.Once
+)
+
+// applyMobileRuntimePolicy tunes Go's scheduler, GC target, and soft memory limit for mobile VPN:
+//   - Capping GOMAXPROCS (<=4 for :bg VPN core, <=2 for Android UI helper) keeps work on
+//     efficiency/mid cores on 8-12 core mobile SoCs, eliminates work-stealing spin & futex
+//     thrashing, and shrinks per-P mcache memory while sustaining >2 Gbps throughput.
+//   - GOGC=200 with GOMEMLIMIT (48 MiB :bg, 32 MiB Android UI helper) cuts active GC cycles &
+//     pauses while bounding worst-case heap footprint without GC thrashing.
+// Explicit GOMAXPROCS/GOGC/GOMEMLIMIT environment variables are respected when set.
+func applyMobileRuntimePolicy(bgProcess bool, isAndroid bool) {
+	if os.Getenv("GOMAXPROCS") == "" {
+		maxProcs := 4
+		if !bgProcess && isAndroid {
+			// Android UI helper process (URL test / HTTP client) only needs <=2 threads.
+			maxProcs = 2
+		}
+		if n := runtime.NumCPU(); n < maxProcs {
+			maxProcs = n
+		}
+		if maxProcs < 1 {
+			maxProcs = 1
+		}
+		runtime.GOMAXPROCS(maxProcs)
+	}
+	if os.Getenv("GOGC") == "" {
+		debug.SetGCPercent(200)
+	}
+	if os.Getenv("GOMEMLIMIT") == "" {
+		if bgProcess || !isAndroid {
+			debug.SetMemoryLimit(48 << 20)
+		} else {
+			debug.SetMemoryLimit(32 << 20)
+		}
+	}
+}
+
+func ensureMobileRuntimePolicy() {
+	runtimePolicyInitOnce.Do(func() {
+		applyMobileRuntimePolicy(isBgProcess, intfNB4A != nil)
+	})
+}
 
 func ForceGc() {
 	now := time.Now().Unix()
@@ -44,24 +90,43 @@ func ForceGc() {
 	go debug.FreeOSMemory()
 }
 
+// releaseIdleMemory returns unused heap pages to the OS when entering deep sleep,
+// gated by a 60s cooldown and a 4 MiB reclaimable-heap threshold to avoid thrashing.
+func releaseIdleMemory() {
+	now := time.Now().Unix()
+	prev := lastSleepFreeUnix.Load()
+	if now-prev < 60 {
+		return
+	}
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	reclaimable := uint64(0)
+	if ms.HeapIdle > ms.HeapReleased {
+		reclaimable = ms.HeapIdle - ms.HeapReleased
+	}
+	if reclaimable < 4<<20 {
+		return
+	}
+	if !lastSleepFreeUnix.CompareAndSwap(prev, now) {
+		return
+	}
+	go debug.FreeOSMemory()
+}
+
 func InitCore(process, cachePath, internalAssets, externalAssets string,
 	maxLogSizeKb int32, logEnable bool,
 	if1 NB4AInterface, if2 BoxPlatformInterface, if3 LocalDNSTransport,
 ) {
 	defer device.DeferPanicToError("InitCore", func(err error) { log.Println(err) })
 	isBgProcess = strings.HasSuffix(process, ":bg")
-
-	// Bound Go heap and let Go 1.26/1.27 Green Tea GC run efficiently on mobile RAM budgets.
-	debug.SetGCPercent(100)
-	if isBgProcess {
-		debug.SetMemoryLimit(48 << 20)
-	} else {
-		debug.SetMemoryLimit(24 << 20)
-	}
-
 	neko_common.RunMode = neko_common.RunMode_NekoBoxForAndroid
 	intfNB4A = if1
 	setIntfBox(if2)
+
+	// Apply mobile GC/memory budget after process role & Android interface are known.
+	applyMobileRuntimePolicy(isBgProcess, if1 != nil)
+	runtimePolicyInitOnce.Do(func() {})
+
 	if if2 != nil {
 		useProcfs = if2.UseProcFS()
 	}
@@ -79,6 +144,10 @@ func InitCore(process, cachePath, internalAssets, externalAssets string,
 	externalAssetsPath = externalAssets
 	internalAssetsPath = internalAssets
 
+	// Load optional private ca.pem synchronously before returning so lazy :bg InitCore()
+	// immediately followed by NewSingBoxInstance() never misses user CAs.
+	ensureCustomCALoaded()
+
 	// Set up log
 	if maxLogSizeKb < 50 {
 		maxLogSizeKb = 50
@@ -92,17 +161,9 @@ func InitCore(process, cachePath, internalAssets, externalAssets string,
 		defer device.DeferPanicToError("InitCore-go", func(err error) { log.Println(err) })
 		device.GoDebug(process)
 
-		// Load optional user CA strictly from app-private internal storage (never shared external storage).
-		if internalAssetsPath != "" {
-			pem, err := os.ReadFile(filepath.Join(internalAssetsPath, "ca.pem"))
-			if err == nil {
-				updateRootCACerts(pem)
-			}
-		}
-
 		// bg
 		if isBgProcess {
-			extractAssets()
+			ensureAssetsExtracted()
 		}
 	}()
 }

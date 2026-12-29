@@ -15,11 +15,11 @@ import (
 var _ adapter.ConnectionTracker = (*SbStatsService)(nil)
 
 type tagCounters struct {
-	up       atomic.Int64
-	down     atomic.Int64
-	upList   []*atomic.Int64
-	downList []*atomic.Int64
-	flow     *statsFlowTracker
+	up             atomic.Int64
+	down           atomic.Int64
+	upCountFuncs   []N.CountFunc
+	downCountFuncs []N.CountFunc
+	flow           *statsFlowTracker
 }
 
 type SbStatsService struct {
@@ -40,8 +40,8 @@ func NewSbStatsService(options option.V2RayStatsServiceOptions) *SbStatsService 
 			continue
 		}
 		tc := &tagCounters{}
-		tc.upList = []*atomic.Int64{&tc.up}
-		tc.downList = []*atomic.Int64{&tc.down}
+		tc.upCountFuncs = []N.CountFunc{func(n int64) { tc.up.Add(n) }}
+		tc.downCountFuncs = []N.CountFunc{func(n int64) { tc.down.Add(n) }}
 		tc.flow = &statsFlowTracker{up: &tc.up, down: &tc.down}
 		outbounds[tag] = tc
 	}
@@ -64,9 +64,9 @@ func (s *SbStatsService) RoutedConnectionInternal(outbound string, conn net.Conn
 		return conn
 	}
 	if directIn {
-		return bufio.NewInt64CounterConn(conn, tc.upList, tc.downList)
+		return bufio.NewCounterConn(conn, tc.upCountFuncs, tc.downCountFuncs)
 	}
-	return bufio.NewInt64CounterConn(conn, tc.downList, tc.upList)
+	return bufio.NewCounterConn(conn, tc.downCountFuncs, tc.upCountFuncs)
 }
 
 func (s *SbStatsService) RoutedPacketConnection(ctx context.Context, conn N.PacketConn, metadata adapter.InboundContext, matchedRule adapter.Rule, matchOutbound adapter.Outbound) N.PacketConn {
@@ -77,7 +77,7 @@ func (s *SbStatsService) RoutedPacketConnection(ctx context.Context, conn N.Pack
 	if tc == nil {
 		return conn
 	}
-	return bufio.NewInt64CounterPacketConn(conn, tc.upList, nil, tc.downList, nil)
+	return bufio.NewCounterPacketConn(conn, tc.upCountFuncs, tc.downCountFuncs)
 }
 
 func (s *SbStatsService) RoutedFlow(ctx context.Context, metadata adapter.InboundContext, matchedRule adapter.Rule, matchOutbound adapter.Outbound) tun.FlowTracker {

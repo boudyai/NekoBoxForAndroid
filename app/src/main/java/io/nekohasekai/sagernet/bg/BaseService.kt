@@ -62,20 +62,24 @@ class BaseService {
                 PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED -> {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                         val idle = SagerNet.power.isDeviceIdleMode
-                        if (idle) {
-                            proxy?.box?.sleep()
+                        val looper = proxy?.looper
+                        if (looper != null) {
+                            looper.onDozeChanged(idle)
+                        } else if (idle) {
+                            proxy?.takeIf { it.isInitialized() }?.box?.sleep()
                         } else {
-                            proxy?.box?.wake()
-                            if (DataStore.wakeResetConnections) {
-                                Libcore.resetAllConnections(true)
-                            }
+                            proxy?.takeIf { it.isInitialized() }?.box?.wake()
                         }
-                        proxy?.looper?.onDozeChanged(idle)
+                        if (!idle && DataStore.wakeResetConnections && SagerNet.isCoreInitialized()) {
+                            Libcore.resetAllConnections(true)
+                        }
                     }
                 }
 
                 Action.RESET_UPSTREAM_CONNECTIONS -> runOnDefaultDispatcher {
-                    Libcore.resetAllConnections(true)
+                    if (SagerNet.isCoreInitialized()) {
+                        Libcore.resetAllConnections(true)
+                    }
                     runOnMainDispatcher {
                         Util.collapseStatusBar(ctx)
                         Toast.makeText(ctx, "Reset upstream connections done", Toast.LENGTH_SHORT)

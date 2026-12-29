@@ -14,6 +14,9 @@ fun buildSingBoxOutboundAnyTLSBean(bean: AnyTLSBean): SingBoxOptions.Outbound_An
         server = bean.serverAddress
         server_port = bean.serverPort
         password = bean.password
+        // Halve background idle-cleanup timer wakeups (30s -> 60s) to reduce mobile CPU/radio churn.
+        idle_session_check_interval = "60s"
+        idle_session_timeout = "60s"
 
         tls = SingBoxOptions.OutboundTLSOptions().apply {
             enabled = true

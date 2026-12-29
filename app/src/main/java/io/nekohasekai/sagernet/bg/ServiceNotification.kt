@@ -54,53 +54,71 @@ class ServiceNotification(
         }
     }
 
+    @Volatile
     var listenPostSpeed = SagerNet.power.isInteractive
     private var receiverRegistered = false
     private val notifyLock = Any()
     @Volatile
     private var destroyed = false
+    private var lastPostedContentText: String? = null
+    private var lastPostedSubText: String? = null
 
     suspend fun postNotificationSpeedUpdate(stats: SpeedDisplayData) {
-        useBuilder {
-            if (showDirectSpeed) {
-                val speedDetail = (service as Context).getString(
-                    R.string.speed_detail, service.getString(
-                        R.string.speed, Formatter.formatFileSize(service, stats.txRateProxy)
-                    ), service.getString(
-                        R.string.speed, Formatter.formatFileSize(service, stats.rxRateProxy)
-                    ), service.getString(
-                        R.string.speed,
-                        Formatter.formatFileSize(service, stats.txRateDirect)
-                    ), service.getString(
-                        R.string.speed,
-                        Formatter.formatFileSize(service, stats.rxRateDirect)
-                    )
+        val ctx = service as Context
+        val contentText = if (showDirectSpeed) {
+            ctx.getString(
+                R.string.speed_detail, ctx.getString(
+                    R.string.speed, Formatter.formatFileSize(ctx, stats.txRateProxy)
+                ), ctx.getString(
+                    R.string.speed, Formatter.formatFileSize(ctx, stats.rxRateProxy)
+                ), ctx.getString(
+                    R.string.speed,
+                    Formatter.formatFileSize(ctx, stats.txRateDirect)
+                ), ctx.getString(
+                    R.string.speed,
+                    Formatter.formatFileSize(ctx, stats.rxRateDirect)
                 )
-                it.setStyle(NotificationCompat.BigTextStyle().bigText(speedDetail))
-                it.setContentText(speedDetail)
-            } else {
-                val speedSimple = (service as Context).getString(
-                    R.string.traffic, service.getString(
-                        R.string.speed, Formatter.formatFileSize(service, stats.txRateProxy)
-                    ), service.getString(
-                        R.string.speed, Formatter.formatFileSize(service, stats.rxRateProxy)
-                    )
-                )
-                it.setContentText(speedSimple)
-            }
-            it.setSubText(
-                service.getString(
-                    R.string.traffic,
-                    Formatter.formatFileSize(service, stats.txTotal),
-                    Formatter.formatFileSize(service, stats.rxTotal)
+            )
+        } else {
+            ctx.getString(
+                R.string.traffic, ctx.getString(
+                    R.string.speed, Formatter.formatFileSize(ctx, stats.txRateProxy)
+                ), ctx.getString(
+                    R.string.speed, Formatter.formatFileSize(ctx, stats.rxRateProxy)
                 )
             )
         }
-        update()
+        val subText = ctx.getString(
+            R.string.traffic,
+            Formatter.formatFileSize(ctx, stats.txTotal),
+            Formatter.formatFileSize(ctx, stats.rxTotal)
+        )
+
+        var changed = false
+        useBuilder {
+            if (contentText == lastPostedContentText && subText == lastPostedSubText) {
+                return@useBuilder
+            }
+            lastPostedContentText = contentText
+            lastPostedSubText = subText
+            changed = true
+            if (showDirectSpeed) {
+                it.setStyle(NotificationCompat.BigTextStyle().bigText(contentText))
+                it.setContentText(contentText)
+            } else {
+                it.setContentText(contentText)
+            }
+            it.setSubText(subText)
+        }
+        if (changed) {
+            update()
+        }
     }
 
     suspend fun postNotificationTitle(newTitle: String) {
         useBuilder {
+            lastPostedContentText = null
+            lastPostedSubText = null
             it.setContentTitle(newTitle)
         }
         update()
@@ -109,6 +127,8 @@ class ServiceNotification(
     suspend fun postNotificationWakeLockStatus(acquired: Boolean) {
         updateActions()
         useBuilder {
+            lastPostedContentText = null
+            lastPostedSubText = null
             it.priority =
                 if (acquired) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_LOW
         }
@@ -197,7 +217,12 @@ class ServiceNotification(
         if (service.data.state == BaseService.State.Connected) {
             listenPostSpeed = interactive
         }
-        service.data.proxy?.looper?.onScreenInteractiveChanged(interactive)
+        val looper = service.data.proxy?.looper
+        if (looper != null) {
+            looper.onScreenInteractiveChanged(interactive)
+        } else if (interactive) {
+            service.data.proxy?.takeIf { it.isInitialized() }?.box?.wake()
+        }
     }
 
     private fun showSync() {

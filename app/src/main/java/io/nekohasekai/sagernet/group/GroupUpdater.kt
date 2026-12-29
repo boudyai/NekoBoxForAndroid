@@ -59,15 +59,15 @@ abstract class GroupUpdater {
 
             lookupJobs.add(GlobalScope.launch(lookupPool) {
                 try {
+                    val net = SagerNet.underlyingNetwork ?: SagerNet.findBestNonVpnNetwork()
                     val results = if (
-                        SagerNet.underlyingNetwork != null &&
+                        net != null &&
                         DataStore.enableFakeDns &&
                         DataStore.serviceState.started &&
                         DataStore.serviceMode == Key.MODE_VPN
                     ) {
                         // FakeDNS
-                        SagerNet.underlyingNetwork!!
-                            .getAllByName(profile.serverAddress)
+                        net.getAllByName(profile.serverAddress)
                             .filterNotNull()
                     } else {
                         // System DNS is enough (when VPN connected, it uses v2ray-core)

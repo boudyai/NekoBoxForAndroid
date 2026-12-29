@@ -5,6 +5,8 @@ import (
 	"encoding/pem"
 	"libcore/ech"
 	"log"
+	"os"
+	"path/filepath"
 	"sync"
 )
 
@@ -12,7 +14,22 @@ var (
 	customCACertsMu  sync.RWMutex
 	customCACertPEMs []string
 	customCARawPEM   []byte
+	customCALoadOnce sync.Once
 )
+
+// ensureCustomCALoaded reads optional user ca.pem strictly from app-private internal storage
+// at most once, guaranteeing availability before the first NewSingBoxInstance() call.
+func ensureCustomCALoaded() {
+	if internalAssetsPath == "" {
+		return
+	}
+	customCALoadOnce.Do(func() {
+		pemBytes, err := os.ReadFile(filepath.Join(internalAssetsPath, "ca.pem"))
+		if err == nil {
+			updateRootCACerts(pemBytes)
+		}
+	})
+}
 
 // updateRootCACerts loads optional PEM certificates from app-private storage
 // without mutating unexported Go stdlib globals via go:linkname.
@@ -50,6 +67,7 @@ func updateRootCACerts(pemBytes []byte) {
 }
 
 func getCustomCACerts() []string {
+	ensureCustomCALoaded()
 	customCACertsMu.RLock()
 	defer customCACertsMu.RUnlock()
 	if len(customCACertPEMs) == 0 {

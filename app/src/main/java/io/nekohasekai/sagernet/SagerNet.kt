@@ -10,10 +10,13 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Build
+import android.os.Bundle
 import android.os.PowerManager
 import android.os.StrictMode
 import android.os.UserManager
+import java.util.concurrent.atomic.AtomicInteger
 import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
 import androidx.core.content.getSystemService
@@ -85,36 +88,43 @@ class SagerNet : Application(),
         if (isMainProcess || isBgProcess) {
             updateNotificationChannels()
 
-            // Eagerly initialize Go core only in :bg (VPN/proxy service).
-            // In the UI process, defer Go runtime startup until an in-process Go call is needed
-            // to avoid running two concurrent Go runtimes (sysmon + GC + heap) during idle VPN use.
-            if (isBgProcess) {
-                ensureCoreInitializedInternal()
-            }
-
+            // Defer Go runtime startup in both UI and :bg until an actual VPN/proxy start or
+            // in-process Go call invokes ensureCoreInitialized(). When UI binds to :bg merely to
+            // check Service.State.Stopped, :bg avoids loading libgojni.so (~22 MB PSS) and sysmon.
             // fix multi process issue in Android 9+
             JavaUtil.handleWebviewDir(this)
 
-            if (isBgProcess) {
-                runOnDefaultDispatcher {
-                    PackageCache.register()
-                    cleanWebview()
-                }
-            } else {
-                runOnDefaultDispatcher {
-                    cleanWebview()
-                }
+            runOnDefaultDispatcher {
+                cleanWebview()
             }
         }
 
         if (isMainProcess) {
             Theme.apply(this)
             Theme.applyNightTheme()
-            runOnDefaultDispatcher {
-                DefaultNetworkListener.start(this) {
-                    underlyingNetwork = it
+            val startedActivities = AtomicInteger(0)
+            registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
+                override fun onActivityStarted(activity: Activity) {
+                    if (startedActivities.getAndIncrement() == 0) {
+                        DefaultNetworkListener.startAsync(this@SagerNet) {
+                            underlyingNetwork = it
+                        }
+                    }
                 }
-            }
+
+                override fun onActivityStopped(activity: Activity) {
+                    if (startedActivities.updateAndGet { if (it > 0) it - 1 else 0 } == 0) {
+                        underlyingNetwork = null
+                        DefaultNetworkListener.stopAsync(this@SagerNet)
+                    }
+                }
+
+                override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
+                override fun onActivityResumed(activity: Activity) {}
+                override fun onActivityPaused(activity: Activity) {}
+                override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
+                override fun onActivityDestroyed(activity: Activity) {}
+            })
         }
 
         if (BuildConfig.DEBUG) {
@@ -243,6 +253,25 @@ class SagerNet : Application(),
 
         @Volatile
         var underlyingNetwork: Network? = null
+
+        @Suppress("DEPRECATION")
+        fun findBestNonVpnNetwork(): Network? {
+            val cm = runCatching { connectivity }.getOrNull() ?: return null
+            val active = runCatching { cm.activeNetwork }.getOrNull()
+            if (active != null) {
+                val caps = runCatching { cm.getNetworkCapabilities(active) }.getOrNull()
+                if (caps != null && !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                    return active
+                }
+            }
+            val all = runCatching { cm.allNetworks }.getOrNull() ?: return null
+            return all.firstOrNull { net ->
+                val caps = runCatching { cm.getNetworkCapabilities(net) }.getOrNull()
+                caps != null &&
+                    !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            }
+        }
 
         var appVersionNameForDisplay = {
             var n = BuildConfig.VERSION_NAME

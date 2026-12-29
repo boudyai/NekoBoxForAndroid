@@ -124,6 +124,7 @@ type Client struct {
 	authority       string
 	basePath        string
 	rawQuery        string
+	refererQueryPfx string
 	mode            string
 	headers         http.Header
 	noGRPCHeader    bool
@@ -233,6 +234,19 @@ func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, opt
 		}
 	}
 
+	var refererQueryPfx string
+	if rawQuery != "" {
+		if parsed, err := url.ParseQuery(rawQuery); err == nil {
+			parsed.Del("x_padding")
+			if enc := parsed.Encode(); enc != "" {
+				refererQueryPfx = enc + "&x_padding="
+			}
+		}
+	}
+	if refererQueryPfx == "" {
+		refererQueryPfx = "x_padding="
+	}
+
 	lcCtx, lcCancel := context.WithCancel(ctx)
 	c := &Client{
 		parentCtx:       ctx,
@@ -246,6 +260,7 @@ func NewClient(ctx context.Context, dialer N.Dialer, serverAddr M.Socksaddr, opt
 		authority:       authority,
 		basePath:        basePath,
 		rawQuery:        rawQuery,
+		refererQueryPfx: refererQueryPfx,
 		mode:            mode,
 		headers:         headers,
 		noGRPCHeader:    noGRPCHeader,
@@ -269,8 +284,9 @@ func (c *Client) buildRoundTripper() http.RoundTripper {
 		tlsDialer := tls.NewDialer(c.dialer, c.tlsConfig)
 		return &http2.Transport{
 			// ReadIdleTimeout == 0 avoids periodic mobile HTTP/2 PING wakeups;
-			// IdleConnTimeout ensures idle H2 TCP+TLS sockets expire instead of leaking forever.
-			IdleConnTimeout: 30 * time.Second,
+			// IdleConnTimeout keeps sessions warm across short reading pauses while
+			// BoxInstance.Sleep() closes them immediately on screen-off idle.
+			IdleConnTimeout: 60 * time.Second,
 			DialTLSContext: func(ctx context.Context, network, addr string, _ *tls.STDConfig) (net.Conn, error) {
 				return tlsDialer.DialTLSContext(adapter.ContextForMultiplexSession(ctx), c.serverAddr)
 			},
@@ -282,7 +298,7 @@ func (c *Client) buildRoundTripper() http.RoundTripper {
 		},
 		MaxIdleConns:        16,
 		MaxIdleConnsPerHost: 16,
-		IdleConnTimeout:     30 * time.Second,
+		IdleConnTimeout:     60 * time.Second,
 	}
 }
 
@@ -368,20 +384,16 @@ func (c *Client) newRequest(ctx context.Context, method, reqPath string, body io
 
 	// Default Xray XHTTP padding placement: PlacementQueryInHeader (Referer: <url>?x_padding=XXX...)
 	if padLen := c.xPadding.pick(); padLen > 0 {
-		refURL := url.URL{
-			Scheme: c.scheme,
-			Host:   c.authority,
-			Path:   reqPath,
-		}
-		q := url.Values{}
-		if c.rawQuery != "" {
-			if parsed, err := url.ParseQuery(c.rawQuery); err == nil {
-				q = parsed
-			}
-		}
-		q.Set("x_padding", xPaddingChars[:padLen])
-		refURL.RawQuery = q.Encode()
-		req.Header.Set("Referer", refURL.String())
+		var sb strings.Builder
+		sb.Grow(len(c.scheme) + 3 + len(c.authority) + len(reqPath) + 1 + len(c.refererQueryPfx) + padLen)
+		sb.WriteString(c.scheme)
+		sb.WriteString("://")
+		sb.WriteString(c.authority)
+		sb.WriteString(reqPath)
+		sb.WriteByte('?')
+		sb.WriteString(c.refererQueryPfx)
+		sb.WriteString(xPaddingChars[:padLen])
+		req.Header.Set("Referer", sb.String())
 	}
 	return req, nil
 }
