@@ -7,6 +7,7 @@ import org.gradle.kotlin.dsl.configure
 import org.gradle.kotlin.dsl.getByName
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.dsl.KotlinAndroidProjectExtension
+import java.io.StringReader
 import java.util.Base64
 import java.util.Properties
 
@@ -14,31 +15,26 @@ private val Project.android get() = extensions.getByName<ApplicationExtension>("
 private val Project.androidComponents
     get() = extensions.getByName<ApplicationAndroidComponentsExtension>("androidComponents")
 
-private lateinit var metadata: Properties
-private lateinit var localProperties: Properties
-
 fun Project.requireMetadata(): Properties {
-    if (!::metadata.isInitialized) {
-        metadata = Properties().apply {
-            load(rootProject.file("nb4a.properties").inputStream())
-        }
+    val content = providers.fileContents(rootProject.layout.projectDirectory.file("nb4a.properties")).asText.get()
+    return Properties().apply {
+        load(StringReader(content))
     }
-    return metadata
 }
 
 fun Project.requireLocalProperties(): Properties {
-    if (!::localProperties.isInitialized) {
-        localProperties = Properties()
-
-        val base64 = System.getenv("LOCAL_PROPERTIES")
-        if (!base64.isNullOrBlank()) {
-
-            localProperties.load(Base64.getDecoder().decode(base64).inputStream())
-        } else if (project.rootProject.file("local.properties").exists()) {
-            localProperties.load(rootProject.file("local.properties").inputStream())
+    val props = Properties()
+    val base64 = providers.environmentVariable("LOCAL_PROPERTIES").orNull
+    if (!base64.isNullOrBlank()) {
+        Base64.getDecoder().decode(base64).inputStream().use { props.load(it) }
+    } else {
+        val localFile = rootProject.layout.projectDirectory.file("local.properties")
+        val content = providers.fileContents(localFile).asText.orNull
+        if (content != null) {
+            props.load(StringReader(content))
         }
     }
-    return localProperties
+    return props
 }
 
 fun Project.setupCommon() {

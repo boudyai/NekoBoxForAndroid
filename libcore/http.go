@@ -29,6 +29,10 @@ import (
 	"github.com/sagernet/sing/protocol/socks/socks5"
 )
 
+func SetECHDoHServer(rawURL string) error {
+	return ech.SetDoHServer(rawURL)
+}
+
 var errFailConnectSocks5 = errors.New("fail connect socks5")
 
 type HTTPClient interface {
@@ -293,7 +297,7 @@ func (r *httpRequest) doH3Direct() (HTTPResponse, error) {
 					if host, _, _ := net.SplitHostPort(addr); host != "" {
 						domain = host
 					}
-					echTls := ech.NewECHClientConfig(domain, tlsCfg, gLocalDNSTransport)
+					echTls := ech.NewECHClientConfig(domain, tlsCfg)
 					return echTls.Client(dialCtx, c)
 				},
 				TLSHandshakeTimeout:   10 * time.Second,

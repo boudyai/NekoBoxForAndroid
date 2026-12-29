@@ -49,6 +49,104 @@ const val TAG_BLOCK = "block"
 const val LOCALHOST = "127.0.0.1"
 
 /**
+ * Extracts direct-DNS force-bypass rules ("full:<host>") strictly for chain entry hops
+ * (the hop that dials the underlying network directly) plus remote DNS hostnames.
+ * Intermediate and exit hops in a proxy chain are dialed through their detour hop and
+ * MUST NOT be forced through direct/local DNS.
+ */
+internal fun collectDirectDnsForceDomains(
+    entryHopBeans: Collection<AbstractBean>,
+    remoteDnsUrls: Collection<String> = emptyList(),
+): List<String> {
+    val domains = LinkedHashSet<String>()
+    entryHopBeans.forEach { bean ->
+        var serverAddr = bean.serverAddress
+        if (bean is ConfigBean) {
+            runCatching {
+                @Suppress("UNCHECKED_CAST")
+                val config = gson.fromJson(bean.config, MutableMap::class.java) as? Map<String, Any?>
+                config?.get("server")?.toString()?.let { serverAddr = it }
+            }
+        }
+        if (serverAddr.isNotBlank() && !serverAddr.isIpAddress()) {
+            domains.add("full:$serverAddr")
+        }
+    }
+    remoteDnsUrls.forEach { raw ->
+        var address = raw.trim()
+        if (address.contains("://")) {
+            address = address.substringAfter("://")
+        }
+        "https://$address".toHttpUrlOrNull()?.apply {
+            if (host.isNotBlank() && !host.isIpAddress()) {
+                domains.add("full:$host")
+            }
+        }
+    }
+    return domains.toList()
+}
+
+/**
+ * Given a resolved chain in sing-box build order `[exitHop, ..., middleHop, entryHop]`,
+ * returns only the entry hop bean (the sole hop that dials the internet directly).
+ */
+internal fun selectChainEntryHop(resolvedChain: List<AbstractBean>): AbstractBean? =
+    resolvedChain.lastOrNull()
+
+/**
+ * Resolves arbitrarily nested proxy chains (and optional group front/landing proxies) into
+ * sing-box build order `[exitHop, ..., middleHop, entryHop]` while preventing cycles.
+ */
+internal fun <T> resolveProxyChainReversed(
+    rootId: Long,
+    frontId: Long? = null,
+    landingId: Long? = null,
+    fetchEntity: (Long) -> T?,
+    chainChildrenOf: (T) -> List<Long>?,
+): List<T> {
+    val forward = ArrayList<T>()
+    fun collectForward(id: Long, activePath: MutableSet<Long>) {
+        if (!activePath.add(id)) return
+        try {
+            val item = fetchEntity(id) ?: return
+            val children = chainChildrenOf(item)
+            if (children != null) {
+                for (childId in children) {
+                    collectForward(childId, activePath)
+                }
+            } else {
+                forward.add(item)
+            }
+        } finally {
+            activePath.remove(id)
+        }
+    }
+    if (frontId != null && frontId > 0L) {
+        collectForward(frontId, HashSet())
+    }
+    collectForward(rootId, HashSet())
+    if (landingId != null && landingId > 0L) {
+        collectForward(landingId, HashSet())
+    }
+    return forward.asReversed()
+}
+
+internal fun beanNeedsResolverOnDetour(bean: AbstractBean): Boolean {
+    if (bean is WireGuardBean) return !bean.serverAddress.isIpAddress() && bean.serverAddress.isNotBlank()
+    if (bean is ConfigBean) {
+        return runCatching {
+            @Suppress("UNCHECKED_CAST")
+            val cfg = gson.fromJson(bean.config, MutableMap::class.java) as? Map<String, Any?>
+            val type = cfg?.get("type")?.toString()?.lowercase()
+            val server = cfg?.get("server")?.toString().orEmpty()
+            (type == "wireguard" || type == "naive" || type == "openvpn" || type == "openconnect") &&
+                server.isNotBlank() && !server.isIpAddress()
+        }.getOrDefault(false)
+    }
+    return false
+}
+
+/**
  * Converts a legacy or modern DNS URI string (e.g. "https://dns.google/dns-query",
  * "tls://1.1.1.1", "8.8.8.8", "local", "dhcp://auto") into a sing-box v1.14+ typed
  * DNSServerOptions object.
@@ -172,19 +270,30 @@ fun buildConfig(
     val selectorNames = ArrayList<String>()
     val group = SagerDatabase.groupDao.getById(proxy.groupId)
 
-    fun ProxyEntity.resolveChainInternal(): MutableList<ProxyEntity> {
-        val bean = requireBean()
-        if (bean is ChainBean) {
-            val beans = SagerDatabase.proxyDao.getEntities(bean.proxies)
-            val beansMap = beans.associateBy { it.id }
-            val beanList = ArrayList<ProxyEntity>()
-            for (proxyId in bean.proxies) {
-                val item = beansMap[proxyId] ?: continue
-                beanList.addAll(item.resolveChainInternal())
-            }
-            return beanList.asReversed()
+    fun ProxyEntity.resolveChain(): MutableList<ProxyEntity> {
+        val thisGroup = SagerDatabase.groupDao.getById(groupId)
+        val entityCache = HashMap<Long, ProxyEntity>().apply { put(id, this@resolveChain) }
+        fun getCached(targetId: Long): ProxyEntity? = entityCache.getOrPut(targetId) {
+            SagerDatabase.proxyDao.getById(targetId) ?: return null
         }
-        return mutableListOf(this)
+        return resolveProxyChainReversed(
+            rootId = id,
+            frontId = thisGroup?.frontProxy,
+            landingId = thisGroup?.landingProxy,
+            fetchEntity = ::getCached,
+            chainChildrenOf = { ent ->
+                val bean = ent.requireBean()
+                if (bean is ChainBean) {
+                    val missing = bean.proxies.filter { !entityCache.containsKey(it) }
+                    if (missing.isNotEmpty()) {
+                        SagerDatabase.proxyDao.getEntities(missing).forEach { entityCache[it.id] = it }
+                    }
+                    bean.proxies
+                } else {
+                    null
+                }
+            }
+        ).toMutableList()
     }
 
     fun selectorName(name_: String): String {
@@ -198,20 +307,6 @@ fun buildConfig(
         return name
     }
 
-    fun ProxyEntity.resolveChain(): MutableList<ProxyEntity> {
-        val thisGroup = SagerDatabase.groupDao.getById(groupId)
-        val frontProxy = thisGroup?.frontProxy?.let { SagerDatabase.proxyDao.getById(it) }
-        val landingProxy = thisGroup?.landingProxy?.let { SagerDatabase.proxyDao.getById(it) }
-        val list = resolveChainInternal()
-        if (frontProxy != null) {
-            list.add(frontProxy)
-        }
-        if (landingProxy != null) {
-            list.add(0, landingProxy)
-        }
-        return list
-    }
-
     val extraRules = if (forTest) listOf() else SagerDatabase.rulesDao.enabledRules()
     val extraProxies =
         if (forTest) mapOf() else SagerDatabase.proxyDao.getEntities(extraRules.mapNotNull { rule ->
@@ -221,7 +316,8 @@ fun buildConfig(
     val userDNSRuleList = mutableListOf<DNSRule_DefaultOptions>()
     val domainListDNSDirectForce = mutableListOf<String>()
     val bypassDNSBeans = hashSetOf<AbstractBean>()
-    val isVPN = DataStore.serviceMode == Key.MODE_VPN
+    val isVPN = DataStore.serviceMode == Key.MODE_VPN || DataStore.baseService is VpnService
+    val detourDnsServers = LinkedHashMap<String, String>() // detourTag -> dnsServerTag
     val bind = if (!forTest && DataStore.allowAccess) "0.0.0.0" else LOCALHOST
     val remoteDns = DataStore.remoteDns.split("\n")
         .mapNotNull { dns -> dns.trim().takeIf { it.isNotBlank() && !it.startsWith("#") } }
@@ -393,6 +489,13 @@ fun buildConfig(
                         })
                     } else {
                         pastOutbound._hack_config_map["detour"] = tagOut
+                        // Protocols with ResolverOnDetour=true (e.g. WireGuard endpoint) resolve
+                        // domain server addresses via route.default_domain_resolver ("dns-direct")
+                        // unless given an explicit domain_resolver that routes through the detour hop.
+                        if (!forTest && remoteDns.isNotEmpty() && beanNeedsResolverOnDetour(pastEntity!!.requireBean())) {
+                            val detourDnsTag = detourDnsServers.getOrPut(tagOut) { "dns-remote-$tagOut" }
+                            pastOutbound._hack_config_map["domain_resolver"] = detourDnsTag
+                        }
                     }
                 } else {
                     // index == 0 means last profile in chain / not chain
@@ -478,13 +581,10 @@ fun buildConfig(
                     } catch (_: Exception) {
                     }
 
-                    // domain_resolver (replaces removed dialer domain_strategy in sing-box 1.14)
-                    pastEntity?.requireBean()?.apply {
-                        // don't loopback
-                        if (defaultServerDomainStrategy != "" && !serverAddress.isIpAddress()) {
-                            domainListDNSDirectForce.add("full:$serverAddress")
-                        }
-                    }
+                    // Note: in a proxy chain, profileList is reversed ([exit, ..., entry]).
+                    // Only the entry hop (index == profileList.lastIndex, collected in bypassDNSBeans)
+                    // dials the internet directly; exit and intermediate hops dial via detour and
+                    // must NOT be forced through dns-direct.
 
                     _hack_config_map["tag"] = tagOut
 
@@ -705,34 +805,10 @@ fun buildConfig(
             type = "direct"
         })
 
-        // Bypass Lookup for the first profile
-        bypassDNSBeans.forEach {
-            var serverAddr = it.serverAddress
-
-            if (it is ConfigBean) {
-                var config = mutableMapOf<String, Any>()
-                config = gson.fromJson(it.config, config.javaClass)
-                config["server"]?.apply {
-                    serverAddr = toString()
-                }
-            }
-
-            if (!serverAddr.isIpAddress()) {
-                domainListDNSDirectForce.add("full:${serverAddr}")
-            }
-        }
-
-        remoteDns.forEach {
-            var address = it
-            if (address.contains("://")) {
-                address = address.substringAfter("://")
-            }
-            "https://$address".toHttpUrlOrNull()?.apply {
-                if (!host.isIpAddress()) {
-                    domainListDNSDirectForce.add("full:$host")
-                }
-            }
-        }
+        // Force direct DNS lookup strictly for chain entry hops and remote DNS hostnames
+        domainListDNSDirectForce.addAll(
+            collectDirectDnsForceDomains(bypassDNSBeans, remoteDns)
+        )
 
         dns.servers.add(DNSServerOptions().apply {
             type = "local"
@@ -766,6 +842,17 @@ fun buildConfig(
                         domainResolver = "dns-direct",
                     )
                 )
+                // Per-detour remote DNS servers for non-entry hops that resolve domains locally (e.g. WireGuard exit).
+                detourDnsServers.forEach { (detourTag, dnsTag) ->
+                    dns.servers.add(
+                        parseSingBoxDnsServer(
+                            raw = raw,
+                            tag = dnsTag,
+                            detour = detourTag,
+                            domainResolver = "dns-direct",
+                        )
+                    )
+                }
             }
         }
 
