@@ -203,6 +203,12 @@ abstract class BoxInstance(
         box.start()
     }
 
+    protected open fun closeBox() {
+        if (::box.isInitialized) {
+            box.close()
+        }
+    }
+
     @Suppress("EXPERIMENTAL_API_USAGE")
     override fun close() {
         for (instance in externalInstances.values) {
@@ -215,9 +221,7 @@ abstract class BoxInstance(
 
         if (::processes.isInitialized) processes.close(GlobalScope + Dispatchers.IO)
 
-        if (::box.isInitialized) {
-            box.close()
-        }
+        closeBox()
     }
 
 }
