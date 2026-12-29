@@ -250,6 +250,14 @@ fun StandardV2RayBean.parseDuckSoft(url: HttpUrl) {
             url.queryParameter("path")?.let {
                 path = it
             }
+            if (type == "xhttp") {
+                url.queryParameter("mode")?.let {
+                    xhttpMode = it
+                }
+                url.queryParameter("extra")?.let {
+                    xhttpExtra = it
+                }
+            }
         }
     }
 
@@ -354,7 +362,13 @@ fun parseV2RayN(link: String): VMessBean {
     bean.encryption = vmessQRCode.scy ?: ""
     bean.uuid = id
     bean.alterId = vmessQRCode.aid?.trim()?.toIntOrNull() ?: 0
-    bean.type = net.lowercase().let { if (it == "raw") "tcp" else it }
+    bean.type = net.lowercase().let {
+        when (it) {
+            "raw" -> "tcp"
+            "splithttp" -> "xhttp"
+            else -> it
+        }
+    }
     bean.host = vmessQRCode.host ?: ""
     bean.path = vmessQRCode.path ?: ""
     val headerType = vmessQRCode.type
@@ -493,6 +507,13 @@ fun StandardV2RayBean.toUriVMessVLESSTrojan(isTrojan: Boolean): String {
             } else if (type == "http" && !isTLS()) {
                 builder.setQueryParameter("type", "tcp")
                 builder.addQueryParameter("headerType", "http")
+            } else if (type == "xhttp") {
+                if (!xhttpMode.isNullOrBlank()) {
+                    builder.addQueryParameter("mode", xhttpMode)
+                }
+                if (!xhttpExtra.isNullOrBlank()) {
+                    builder.addQueryParameter("extra", xhttpExtra)
+                }
             }
         }
 
@@ -614,11 +635,28 @@ fun buildSingBoxOutboundStreamSettings(bean: StandardV2RayBean): V2RayTransportO
         }
 
         "xhttp", "splithttp" -> {
-            error("XHTTP/SplitHTTP transport is not supported by sing-box v1.14.9")
+            // XHTTP uses dedicated `xhttp-*` outbounds registered in libcore/xhttp
+            return null
         }
     }
 
     return null
+}
+
+private fun buildXhttpOptionMap(bean: StandardV2RayBean): Map<String, Any> {
+    val map = LinkedHashMap<String, Any>()
+    if (!bean.host.isNullOrBlank()) map["host"] = bean.host
+    map["path"] = bean.path.takeIf { !it.isNullOrBlank() } ?: "/"
+    if (!bean.xhttpMode.isNullOrBlank()) map["mode"] = bean.xhttpMode
+    if (!bean.xhttpExtra.isNullOrBlank()) {
+        runCatching {
+            val parsed = com.google.gson.JsonParser.parseString(bean.xhttpExtra)
+            if (parsed.isJsonObject) {
+                map["extra"] = moe.matsuri.nb4a.utils.JavaUtil.gson.fromJson(parsed, Map::class.java)
+            }
+        }
+    }
+    return map
 }
 
 private fun rawQueryParamPreservingPlus(url: HttpUrl, name: String): String? {
@@ -716,12 +754,13 @@ fun buildSingBoxOutboundStandardV2RayBean(
         }
 
         is VMessBean -> {
+            val isXhttp = bean.type == "xhttp" || bean.type == "splithttp"
             if (bean.isVLESS) return Outbound_VLESSOptions().apply {
-                type = "vless"
+                type = if (isXhttp) "xhttp-vless" else "vless"
                 server = bean.serverAddress
                 server_port = bean.serverPort
                 uuid = bean.uuid
-                if (bean.encryption.isNotBlank() && bean.encryption != "auto") {
+                if (!isXhttp && bean.encryption.isNotBlank() && bean.encryption != "auto") {
                     flow = bean.encryption
                 }
                 when (bean.packetEncoding) {
@@ -730,10 +769,14 @@ fun buildSingBoxOutboundStandardV2RayBean(
                     2 -> packet_encoding = "xudp"
                 }
                 tls = buildSingBoxOutboundTLS(bean, globalAllowInsecure)
-                transport = buildSingBoxOutboundStreamSettings(bean)
+                if (isXhttp) {
+                    _hack_config_map["xhttp"] = buildXhttpOptionMap(bean)
+                } else {
+                    transport = buildSingBoxOutboundStreamSettings(bean)
+                }
             }
             return Outbound_VMessOptions().apply {
-                type = "vmess"
+                type = if (isXhttp) "xhttp-vmess" else "vmess"
                 server = bean.serverAddress
                 server_port = bean.serverPort
                 uuid = bean.uuid
@@ -745,18 +788,27 @@ fun buildSingBoxOutboundStandardV2RayBean(
                     2 -> packet_encoding = "xudp"
                 }
                 tls = buildSingBoxOutboundTLS(bean, globalAllowInsecure)
-                transport = buildSingBoxOutboundStreamSettings(bean)
+                if (isXhttp) {
+                    _hack_config_map["xhttp"] = buildXhttpOptionMap(bean)
+                } else {
+                    transport = buildSingBoxOutboundStreamSettings(bean)
+                }
             }
         }
 
         is TrojanBean -> {
+            val isXhttp = bean.type == "xhttp" || bean.type == "splithttp"
             return Outbound_TrojanOptions().apply {
-                type = "trojan"
+                type = if (isXhttp) "xhttp-trojan" else "trojan"
                 server = bean.serverAddress
                 server_port = bean.serverPort
                 password = bean.password
                 tls = buildSingBoxOutboundTLS(bean, globalAllowInsecure)
-                transport = buildSingBoxOutboundStreamSettings(bean)
+                if (isXhttp) {
+                    _hack_config_map["xhttp"] = buildXhttpOptionMap(bean)
+                } else {
+                    transport = buildSingBoxOutboundStreamSettings(bean)
+                }
             }
         }
 

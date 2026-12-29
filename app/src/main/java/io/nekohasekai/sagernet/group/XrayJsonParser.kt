@@ -227,110 +227,192 @@ object XrayJsonParser {
         when (protocol) {
             "vless", "vmess" -> {
                 val isVless = protocol == "vless"
-                val vnext = settings.arr("vnext") ?: return emptyList()
-                for (entry in vnext) {
-                    if (!entry.isJsonObject) continue
-                    val node = entry.asJsonObject
-                    val addr = node.str("address") ?: continue
-                    val port = node.intVal("port") ?: continue
-                    val users = node.arr("users") ?: continue
-                    for (u in users) {
-                        if (!u.isJsonObject) continue
-                        val user = u.asJsonObject
-                        val id = user.str("id") ?: continue
-                        val bean = VMessBean().apply {
+                val vnext = settings.arr("vnext")
+                if (vnext != null && vnext.size() > 0) {
+                    for (entry in vnext) {
+                        if (!entry.isJsonObject) continue
+                        val node = entry.asJsonObject
+                        val addr = node.str("address") ?: continue
+                        val port = node.intVal("port") ?: continue
+                        val users = node.arr("users") ?: continue
+                        for (u in users) {
+                            if (!u.isJsonObject) continue
+                            val user = u.asJsonObject
+                            val id = user.str("id") ?: continue
+                            val bean = VMessBean().apply {
+                                serverAddress = addr
+                                serverPort = port
+                                uuid = id
+                                if (isVless) {
+                                    alterId = -1
+                                    user.str("flow")?.let { flow ->
+                                        encryption = flow.removeSuffix("-udp443")
+                                    }
+                                } else {
+                                    alterId = user.intVal("alterId") ?: 0
+                                    encryption = user.str("security") ?: user.str("encryption") ?: "auto"
+                                }
+                                applyXrayStreamSettings(stream)
+                            }
+                            result.add(bean)
+                        }
+                    }
+                } else {
+                    // Xray-core v25+ simplified flat settings: { address, port, id, flow, encryption/security }
+                    val addr = settings.str("address")
+                    val port = settings.intVal("port")
+                    val id = settings.str("id")
+                    if (addr != null && port != null && id != null) {
+                        result.add(VMessBean().apply {
                             serverAddress = addr
                             serverPort = port
                             uuid = id
                             if (isVless) {
                                 alterId = -1
-                                user.str("flow")?.let { flow ->
+                                settings.str("flow")?.let { flow ->
                                     encryption = flow.removeSuffix("-udp443")
                                 }
                             } else {
-                                alterId = user.intVal("alterId") ?: 0
-                                encryption = user.str("security") ?: user.str("encryption") ?: "auto"
+                                alterId = settings.intVal("alterId") ?: 0
+                                encryption = settings.str("security") ?: settings.str("encryption") ?: "auto"
                             }
                             applyXrayStreamSettings(stream)
-                        }
-                        result.add(bean)
+                        })
                     }
                 }
             }
 
             "trojan" -> {
-                val servers = settings.arr("servers") ?: return emptyList()
-                for (entry in servers) {
-                    if (!entry.isJsonObject) continue
-                    val srv = entry.asJsonObject
-                    val addr = srv.str("address") ?: continue
-                    val port = srv.intVal("port") ?: continue
-                    val pass = srv.str("password") ?: ""
-                    val bean = TrojanBean().apply {
-                        serverAddress = addr
-                        serverPort = port
-                        password = pass
-                        security = "tls"
-                        applyXrayStreamSettings(stream)
+                val servers = settings.arr("servers")
+                if (servers != null && servers.size() > 0) {
+                    for (entry in servers) {
+                        if (!entry.isJsonObject) continue
+                        val srv = entry.asJsonObject
+                        val addr = srv.str("address") ?: continue
+                        val port = srv.intVal("port") ?: continue
+                        val pass = srv.str("password") ?: ""
+                        result.add(TrojanBean().apply {
+                            serverAddress = addr
+                            serverPort = port
+                            password = pass
+                            security = "tls"
+                            applyXrayStreamSettings(stream)
+                        })
                     }
-                    result.add(bean)
+                } else {
+                    val addr = settings.str("address")
+                    val port = settings.intVal("port")
+                    if (addr != null && port != null) {
+                        result.add(TrojanBean().apply {
+                            serverAddress = addr
+                            serverPort = port
+                            password = settings.str("password") ?: ""
+                            security = "tls"
+                            applyXrayStreamSettings(stream)
+                        })
+                    }
                 }
             }
 
             "shadowsocks" -> {
-                val servers = settings.arr("servers") ?: return emptyList()
-                for (entry in servers) {
-                    if (!entry.isJsonObject) continue
-                    val srv = entry.asJsonObject
-                    val addr = srv.str("address") ?: continue
-                    val port = srv.intVal("port") ?: continue
-                    val method = srv.str("method") ?: continue
-                    val pass = srv.str("password") ?: ""
-                    result.add(ShadowsocksBean().apply {
-                        serverAddress = addr
-                        serverPort = port
-                        this.method = method
-                        password = pass
-                        if (srv.boolVal("uot") == true) {
-                            sUoT = true
-                        }
-                    })
+                val servers = settings.arr("servers")
+                if (servers != null && servers.size() > 0) {
+                    for (entry in servers) {
+                        if (!entry.isJsonObject) continue
+                        val srv = entry.asJsonObject
+                        val addr = srv.str("address") ?: continue
+                        val port = srv.intVal("port") ?: continue
+                        val method = srv.str("method") ?: continue
+                        val pass = srv.str("password") ?: ""
+                        result.add(ShadowsocksBean().apply {
+                            serverAddress = addr
+                            serverPort = port
+                            this.method = method
+                            password = pass
+                            if (srv.boolVal("uot") == true) {
+                                sUoT = true
+                            }
+                        })
+                    }
+                } else {
+                    val addr = settings.str("address")
+                    val port = settings.intVal("port")
+                    val method = settings.str("method")
+                    if (addr != null && port != null && method != null) {
+                        result.add(ShadowsocksBean().apply {
+                            serverAddress = addr
+                            serverPort = port
+                            this.method = method
+                            password = settings.str("password") ?: ""
+                            if (settings.boolVal("uot") == true) {
+                                sUoT = true
+                            }
+                        })
+                    }
                 }
             }
 
             "socks" -> {
-                val servers = settings.arr("servers") ?: return emptyList()
-                for (entry in servers) {
-                    if (!entry.isJsonObject) continue
-                    val srv = entry.asJsonObject
-                    val addr = srv.str("address") ?: continue
-                    val port = srv.intVal("port") ?: continue
-                    val userObj = srv.arr("users")?.firstOrNull()?.takeIf { it.isJsonObject }?.asJsonObject
-                    result.add(SOCKSBean().apply {
-                        this.protocol = SOCKSBean.PROTOCOL_SOCKS5
-                        serverAddress = addr
-                        serverPort = port
-                        username = userObj?.str("user") ?: ""
-                        password = userObj?.str("pass") ?: ""
-                    })
+                val servers = settings.arr("servers")
+                if (servers != null && servers.size() > 0) {
+                    for (entry in servers) {
+                        if (!entry.isJsonObject) continue
+                        val srv = entry.asJsonObject
+                        val addr = srv.str("address") ?: continue
+                        val port = srv.intVal("port") ?: continue
+                        val userObj = srv.arr("users")?.firstOrNull()?.takeIf { it.isJsonObject }?.asJsonObject
+                        result.add(SOCKSBean().apply {
+                            this.protocol = SOCKSBean.PROTOCOL_SOCKS5
+                            serverAddress = addr
+                            serverPort = port
+                            username = userObj?.str("user") ?: ""
+                            password = userObj?.str("pass") ?: ""
+                        })
+                    }
+                } else {
+                    val addr = settings.str("address")
+                    val port = settings.intVal("port")
+                    if (addr != null && port != null) {
+                        result.add(SOCKSBean().apply {
+                            this.protocol = SOCKSBean.PROTOCOL_SOCKS5
+                            serverAddress = addr
+                            serverPort = port
+                            username = settings.str("user") ?: ""
+                            password = settings.str("pass") ?: ""
+                        })
+                    }
                 }
             }
 
             "http" -> {
-                val servers = settings.arr("servers") ?: return emptyList()
-                for (entry in servers) {
-                    if (!entry.isJsonObject) continue
-                    val srv = entry.asJsonObject
-                    val addr = srv.str("address") ?: continue
-                    val port = srv.intVal("port") ?: continue
-                    val userObj = srv.arr("users")?.firstOrNull()?.takeIf { it.isJsonObject }?.asJsonObject
-                    result.add(HttpBean().apply {
-                        serverAddress = addr
-                        serverPort = port
-                        username = userObj?.str("user") ?: ""
-                        password = userObj?.str("pass") ?: ""
-                        applyXrayStreamSettings(stream)
-                    })
+                val servers = settings.arr("servers")
+                if (servers != null && servers.size() > 0) {
+                    for (entry in servers) {
+                        if (!entry.isJsonObject) continue
+                        val srv = entry.asJsonObject
+                        val addr = srv.str("address") ?: continue
+                        val port = srv.intVal("port") ?: continue
+                        val userObj = srv.arr("users")?.firstOrNull()?.takeIf { it.isJsonObject }?.asJsonObject
+                        result.add(HttpBean().apply {
+                            serverAddress = addr
+                            serverPort = port
+                            username = userObj?.str("user") ?: ""
+                            password = userObj?.str("pass") ?: ""
+                            applyXrayStreamSettings(stream)
+                        })
+                    }
+                } else {
+                    val addr = settings.str("address")
+                    val port = settings.intVal("port")
+                    if (addr != null && port != null) {
+                        result.add(HttpBean().apply {
+                            serverAddress = addr
+                            serverPort = port
+                            username = settings.str("user") ?: ""
+                            password = settings.str("pass") ?: ""
+                            applyXrayStreamSettings(stream)
+                        })
+                    }
                 }
             }
 
@@ -425,6 +507,14 @@ object XrayJsonParser {
                 val xh = stream.obj("xhttpSettings") ?: stream.obj("splithttpSettings")
                 xh?.str("host")?.let { host = it }
                 xh?.str("path")?.let { path = it }
+                xh?.str("mode")?.let { xhttpMode = it }
+                xh?.get("extra")?.takeIf { !it.isJsonNull }?.let { extraEl ->
+                    xhttpExtra = if (extraEl.isJsonPrimitive && extraEl.asJsonPrimitive.isString) {
+                        extraEl.asString
+                    } else {
+                        gson.toJson(extraEl)
+                    }
+                }
             }
         }
 

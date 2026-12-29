@@ -46,6 +46,9 @@ public abstract class StandardV2RayBean extends AbstractBean {
     public Integer wsMaxEarlyData;
     public String earlyDataHeaderName;
 
+    public String xhttpMode;
+    public String xhttpExtra;
+
     public String certificates;
 
     // --------------------------------------- ech
@@ -76,6 +79,7 @@ public abstract class StandardV2RayBean extends AbstractBean {
         else if ("h2".equals(type)) type = "http";
 
         type = type.toLowerCase();
+        if ("splithttp".equals(type)) type = "xhttp";
 
         if (JavaUtil.isNullOrBlank(host)) host = "";
         if (JavaUtil.isNullOrBlank(path)) path = "";
@@ -92,6 +96,8 @@ public abstract class StandardV2RayBean extends AbstractBean {
 
         if (JavaUtil.isNullOrBlank(certificates)) certificates = "";
         if (JavaUtil.isNullOrBlank(earlyDataHeaderName)) earlyDataHeaderName = "";
+        if (JavaUtil.isNullOrBlank(xhttpMode)) xhttpMode = "";
+        if (JavaUtil.isNullOrBlank(xhttpExtra)) xhttpExtra = "";
         if (JavaUtil.isNullOrBlank(utlsFingerprint)) utlsFingerprint = "";
 
         if (wsMaxEarlyData == null) wsMaxEarlyData = 0;
@@ -112,7 +118,7 @@ public abstract class StandardV2RayBean extends AbstractBean {
 
     @Override
     public void serialize(ByteBufferOutput output) {
-        output.writeInt(4);
+        output.writeInt(5);
         super.serialize(output);
         output.writeString(uuid);
         output.writeString(encryption);
@@ -166,6 +172,11 @@ public abstract class StandardV2RayBean extends AbstractBean {
         output.writeBoolean(muxPadding);
         output.writeInt(muxType);
         output.writeInt(muxConcurrency);
+
+        if ("xhttp".equals(type)) {
+            output.writeString(xhttpMode);
+            output.writeString(xhttpExtra);
+        }
     }
 
     @Override
@@ -257,6 +268,11 @@ public abstract class StandardV2RayBean extends AbstractBean {
             muxPadding = input.readBoolean();
             muxType = input.readInt();
             muxConcurrency = input.readInt();
+        }
+
+        if (version >= 5 && "xhttp".equals(type)) {
+            xhttpMode = input.readString();
+            xhttpExtra = input.readString();
         }
     }
 

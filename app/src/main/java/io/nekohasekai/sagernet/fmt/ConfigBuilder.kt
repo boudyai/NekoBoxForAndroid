@@ -452,8 +452,9 @@ fun buildConfig(
                         else -> throw IllegalStateException("can't reach")
                     }
 
-                    // internal mux
-                    if (!muxApplied && bean !is WireGuardBean) {
+                    // internal mux (XHTTP already multiplexes streams over HTTP/2)
+                    val isXhttpBean = bean is StandardV2RayBean && (bean.type == "xhttp" || bean.type == "splithttp")
+                    if (!muxApplied && bean !is WireGuardBean && !isXhttpBean) {
                         val muxObj = proxyEntity.singMux()
                         if (muxObj != null && muxObj.enabled) {
                             muxApplied = true

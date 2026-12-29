@@ -461,21 +461,27 @@ class XraySubscriptionTest {
         assertNull(outEchDoh.tls.ech.config)
         assertEquals("cloudflare-ech.com", outEchDoh.tls.ech.query_server_name)
 
-        // 2. XHTTP preserves host/path across Kryo clone() and fails fast on sing-box config build
+        // 2. XHTTP preserves host/path/mode/extra across Kryo clone() and builds xhttp-vless outbound
         val xhttp = parseV2Ray(
-            "vless://11111111-2222-3333-4444-555555555555@xh.example.com:443?type=xhttp&host=cdn.xh.example.com&path=/xhttp&security=tls#XH"
+            "vless://11111111-2222-3333-4444-555555555555@xh.example.com:443?type=xhttp&host=cdn.xh.example.com&path=/xhttp&mode=packet-up&security=tls#XH"
         ) as VMessBean
         xhttp.initializeDefaultValues()
+        xhttp.xhttpExtra = """{"xPaddingBytes":"100-1000","scMaxEachPostBytes":1000000}"""
         val xhttpClone = xhttp.clone()
         assertEquals("xhttp", xhttpClone.type)
         assertEquals("cdn.xh.example.com", xhttpClone.host)
         assertEquals("/xhttp", xhttpClone.path)
-        try {
-            buildSingBoxOutboundStandardV2RayBean(xhttpClone, globalAllowInsecure = false)
-            fail("Expected unsupported XHTTP transport to fail fast")
-        } catch (e: IllegalStateException) {
-            assertTrue(e.message!!.contains("XHTTP"))
-        }
+        assertEquals("packet-up", xhttpClone.xhttpMode)
+        assertEquals("""{"xPaddingBytes":"100-1000","scMaxEachPostBytes":1000000}""", xhttpClone.xhttpExtra)
+        val xhttpOutbound = buildSingBoxOutboundStandardV2RayBean(xhttpClone, globalAllowInsecure = false) as SingBoxOptions.Outbound_VLESSOptions
+        assertEquals("xhttp-vless", xhttpOutbound.type)
+        assertNull(xhttpOutbound.transport)
+        @Suppress("UNCHECKED_CAST")
+        val xhttpCfg = xhttpOutbound._hack_config_map["xhttp"] as Map<String, Any>
+        assertEquals("cdn.xh.example.com", xhttpCfg["host"])
+        assertEquals("/xhttp", xhttpCfg["path"])
+        assertEquals("packet-up", xhttpCfg["mode"])
+        assertNotNull(xhttpCfg["extra"])
 
         // 3. gRPC authority must NOT leak into serviceName when serviceName is blank
         val grpcAuthOnly = parseV2Ray(
@@ -513,6 +519,121 @@ class XraySubscriptionTest {
         assertFalse(RawUpdater.shouldRetryWithFallbackUa(Exception("fail connect socks5: connection refused")))
         assertFalse(RawUpdater.shouldRetryWithFallbackUa(Exception("HTTP 404 Not Found")))
         assertFalse(RawUpdater.shouldRetryWithFallbackUa(Exception("HTTP 502 Bad Gateway")))
+    }
+
+    @Test
+    fun parseXrayV25FlatSettingsWithXhttpAndGrpc() {
+        val xrayV25Array = """
+            [
+              {
+                "remarks": "DE XHTTP StreamOne",
+                "outbounds": [
+                  {
+                    "tag": "proxy",
+                    "protocol": "vless",
+                    "settings": {
+                      "address": "de.example.com",
+                      "port": 443,
+                      "id": "11111111-2222-3333-4444-555555555555",
+                      "encryption": "none"
+                    },
+                    "streamSettings": {
+                      "network": "xhttp",
+                      "security": "reality",
+                      "realitySettings": {
+                        "serverName": "de.example.com",
+                        "fingerprint": "firefox",
+                        "publicKey": "pubKey123",
+                        "shortId": "ab12"
+                      },
+                      "xhttpSettings": {
+                        "mode": "stream-one",
+                        "path": "/",
+                        "extra": {
+                          "xPaddingBytes": "100-1000",
+                          "noGRPCHeader": false
+                        }
+                      }
+                    }
+                  },
+                  { "tag": "direct", "protocol": "freedom" }
+                ]
+              },
+              {
+                "remarks": "DE gRPC Flat",
+                "outbounds": [
+                  {
+                    "tag": "proxy",
+                    "protocol": "vless",
+                    "settings": {
+                      "address": "grpc.example.com",
+                      "port": 443,
+                      "id": "11111111-2222-3333-4444-555555555555",
+                      "encryption": "none"
+                    },
+                    "streamSettings": {
+                      "network": "grpc",
+                      "security": "reality",
+                      "realitySettings": {
+                        "serverName": "grpc.example.com",
+                        "fingerprint": "chrome",
+                        "publicKey": "pubKey456",
+                        "shortId": "cd34"
+                      },
+                      "grpcSettings": {
+                        "serviceName": "grpc-real"
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "remarks": "Trojan Flat",
+                "outbounds": [
+                  {
+                    "tag": "proxy",
+                    "protocol": "trojan",
+                    "settings": {
+                      "address": "t.example.com",
+                      "port": 443,
+                      "password": "flat-password"
+                    },
+                    "streamSettings": {
+                      "network": "xhttp",
+                      "security": "tls",
+                      "xhttpSettings": { "mode": "packet-up", "path": "/t" },
+                      "tlsSettings": { "serverName": "t.example.com" }
+                    }
+                  }
+                ]
+              }
+            ]
+        """.trimIndent()
+
+        val beans = XrayJsonParser.parseJsonText(xrayV25Array)
+        assertNotNull(beans)
+        assertEquals(3, beans!!.size)
+
+        val xhVless = beans[0] as VMessBean
+        assertTrue(xhVless.isVLESS)
+        assertEquals("DE XHTTP StreamOne", xhVless.name)
+        assertEquals("de.example.com", xhVless.serverAddress)
+        assertEquals("xhttp", xhVless.type)
+        assertEquals("stream-one", xhVless.xhttpMode)
+        assertTrue(xhVless.xhttpExtra.contains("100-1000"))
+        assertEquals("", xhVless.encryption) // VLESS encryption=none must not leak into flow
+        assertEquals("firefox", xhVless.utlsFingerprint)
+
+        val grpcVless = beans[1] as VMessBean
+        assertEquals("grpc", grpcVless.type)
+        assertEquals("grpc-real", grpcVless.path)
+
+        val trojan = beans[2] as TrojanBean
+        assertEquals("flat-password", trojan.password)
+        assertEquals("xhttp", trojan.type)
+        assertEquals("packet-up", trojan.xhttpMode)
+        val trojanOut = buildSingBoxOutboundStandardV2RayBean(trojan, globalAllowInsecure = false) as SingBoxOptions.Outbound_TrojanOptions
+        assertEquals("xhttp-trojan", trojanOut.type)
     }
 
     @Test
