@@ -226,14 +226,21 @@ class BaseService {
         }
 
         fun canReloadSelector(): Boolean {
-            if ((data.proxy?.config?.selectorGroupId ?: -1L) < 0) return false
+            if (data.state != State.Connected) return false
+            val activeProxy = data.proxy ?: return false
+            if (!activeProxy.isInitialized()) return false
+            val activeGroupId = activeProxy.config.selectorGroupId
+            if (activeGroupId < 0L) return false
             val ent = SagerDatabase.proxyDao.getById(DataStore.selectedProxy) ?: return false
-            val tmpBox = ProxyInstance(ent)
-            tmpBox.buildConfigTmp()
-            if (tmpBox.lastSelectorGroupId == data.proxy?.lastSelectorGroupId) {
-                return true
+            if (ent.groupId != activeGroupId) return false
+            if (ent.type == io.nekohasekai.sagernet.database.ProxyEntity.TYPE_CONFIG &&
+                (ent.requireBean() as? moe.matsuri.nb4a.proxy.config.ConfigBean)?.type == 0
+            ) {
+                return false
             }
-            return false
+            val group = SagerDatabase.groupDao.getById(activeGroupId) ?: return false
+            if (!group.isSelector) return false
+            return activeProxy.config.profileTagMap.containsKey(ent.id)
         }
 
         suspend fun startProcesses() {

@@ -76,14 +76,14 @@ public abstract class AbstractBean extends Serializable {
     }
 
 
-    private transient boolean serializeWithoutName;
+    private static final ThreadLocal<Boolean> SERIALIZE_WITHOUT_NAME = new ThreadLocal<>();
 
     @Override
     public void serializeToBuffer(@NonNull ByteBufferOutput output) {
         serialize(output);
 
         output.writeInt(1);
-        if (!serializeWithoutName) {
+        if (!Boolean.TRUE.equals(SERIALIZE_WITHOUT_NAME.get())) {
             output.writeString(name);
         }
         output.writeString(customOutboundJson);
@@ -119,23 +119,31 @@ public abstract class AbstractBean extends Serializable {
     public boolean equals(Object o) {
         if (this == o) return true;
         if (o == null || getClass() != o.getClass()) return false;
+        Boolean prev = SERIALIZE_WITHOUT_NAME.get();
         try {
-            serializeWithoutName = true;
-            ((AbstractBean) o).serializeWithoutName = true;
+            SERIALIZE_WITHOUT_NAME.set(Boolean.TRUE);
             return Arrays.equals(KryoConverters.serialize(this), KryoConverters.serialize((AbstractBean) o));
         } finally {
-            serializeWithoutName = false;
-            ((AbstractBean) o).serializeWithoutName = false;
+            if (prev == null) {
+                SERIALIZE_WITHOUT_NAME.remove();
+            } else {
+                SERIALIZE_WITHOUT_NAME.set(prev);
+            }
         }
     }
 
     @Override
     public int hashCode() {
+        Boolean prev = SERIALIZE_WITHOUT_NAME.get();
         try {
-            serializeWithoutName = true;
+            SERIALIZE_WITHOUT_NAME.set(Boolean.TRUE);
             return Arrays.hashCode(KryoConverters.serialize(this));
         } finally {
-            serializeWithoutName = false;
+            if (prev == null) {
+                SERIALIZE_WITHOUT_NAME.remove();
+            } else {
+                SERIALIZE_WITHOUT_NAME.set(prev);
+            }
         }
     }
 
