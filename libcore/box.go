@@ -17,6 +17,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/matsuridayo/libneko/neko_log"
 	"github.com/matsuridayo/libneko/protect_server"
 	"github.com/matsuridayo/libneko/speedtest"
 	box "github.com/sagernet/sing-box"
@@ -130,15 +131,42 @@ type BoxInstance struct {
 	selector       *group.Selector
 	historyStorage *urltest.HistoryStorage
 	pauseManager   pause.Manager
+	sleeping       atomic.Bool
 }
 
 // materializeLegacyGeoRuleSets resolves legacy "geoip:<code>" and "geosite:<code>"
 // local rule-set entries into vanilla sing-box inline rule-sets using geoip.db / geosite.db,
-// opening each database at most once per instance creation.
+// opening each database at most once per instance creation and only decoding needed geoip codes.
 func materializeLegacyGeoRuleSets(options *option.Options) error {
 	if options.Route == nil || len(options.Route.RuleSet) == 0 {
 		return nil
 	}
+	var (
+		neededGeoIP  map[string]struct{}
+		needGeoAsset bool
+	)
+	for i := range options.Route.RuleSet {
+		rs := &options.Route.RuleSet[i]
+		if rs.Type != constant.RuleSetTypeLocal {
+			continue
+		}
+		path := rs.LocalOptions.Path
+		switch {
+		case strings.HasPrefix(path, "geoip:"):
+			needGeoAsset = true
+			if neededGeoIP == nil {
+				neededGeoIP = make(map[string]struct{}, 4)
+			}
+			neededGeoIP[strings.ToLower(strings.TrimPrefix(path, "geoip:"))] = struct{}{}
+		case strings.HasPrefix(path, "geosite:"):
+			needGeoAsset = true
+		}
+	}
+	if !needGeoAsset {
+		return nil
+	}
+	ensureAssetsExtracted()
+
 	var (
 		geoipDB   *geoipCache
 		geositeR  *geositeDB
@@ -161,7 +189,7 @@ func materializeLegacyGeoRuleSets(options *option.Options) error {
 		case strings.HasPrefix(path, "geoip:"):
 			code := strings.TrimPrefix(path, "geoip:")
 			if geoipDB == nil && geoipErr == nil {
-				geoipDB, geoipErr = loadGeoIPCache(filepath.Join(externalAssetsPath, "geoip.db"))
+				geoipDB, geoipErr = loadGeoIPCache(filepath.Join(externalAssetsPath, "geoip.db"), neededGeoIP)
 			}
 			if geoipErr != nil {
 				return fmt.Errorf("load geoip.db for %s: %w", path, geoipErr)
@@ -198,6 +226,7 @@ func materializeLegacyGeoRuleSets(options *option.Options) error {
 
 func NewSingBoxInstance(config string, localTransport LocalDNSTransport) (b *BoxInstance, err error) {
 	defer device.DeferPanicToError("NewSingBoxInstance", func(err_ error) { err = err_ })
+	ensureMobileRuntimePolicy()
 
 	// create box context
 	ctx, cancel := context.WithCancel(context.Background())
@@ -241,9 +270,24 @@ func NewSingBoxInstance(config string, localTransport LocalDNSTransport) (b *Box
 		}
 	}
 
+	// When logging is effectively off (disabled or panic-only with disabled/absent log writer),
+	// disable sing-box's log factory so data-plane Trace/Debug/Info calls incur zero formatting,
+	// time.Now(), or slice allocations.
+	logDisabled := options.Log != nil && options.Log.Disabled
+	if !logDisabled && options.Log != nil && strings.EqualFold(options.Log.Level, "panic") &&
+		(neko_log.LogWriterDisable || neko_log.LogWriter == nil) {
+		options.Log.Disabled = true
+		logDisabled = true
+	}
+
+	// Ensure yacd static files exist if Clash API UI is explicitly requested.
+	if options.Experimental != nil && options.Experimental.ClashAPI != nil && options.Experimental.ClashAPI.ExternalUI != "" {
+		ensureAssetsExtracted()
+	}
+
 	// create box (pass nil PlatformLogWriter so sing-box does not unconditionally open
 	// an exclusive bbolt cache.db lock that breaks concurrent TestInstance URL tests, then
-	// attach our platform log writer directly to LogFactory).
+	// attach our level-filtered platform log writer only when logging is enabled).
 	instance, err := box.New(box.Options{
 		Options: options,
 		Context: ctx,
@@ -252,8 +296,10 @@ func NewSingBoxInstance(config string, localTransport LocalDNSTransport) (b *Box
 		cancel()
 		return nil, fmt.Errorf("create service: %v", err)
 	}
-	if lf := instance.LogFactory(); lf != nil {
-		lf.AttachPlatformWriter(boxPlatformLogWriter)
+	if !logDisabled && !neko_log.LogWriterDisable && neko_log.LogWriter != nil {
+		if lf := instance.LogFactory(); lf != nil {
+			lf.AttachPlatformWriter(newLevelFilteredLogWriter(lf.Level()))
+		}
 	}
 
 	b = &BoxInstance{
@@ -328,18 +374,29 @@ func (b *BoxInstance) Close() (err error) {
 }
 
 func (b *BoxInstance) Sleep() {
+	if !b.sleeping.CompareAndSwap(false, true) {
+		return
+	}
 	if b.pauseManager != nil {
 		b.pauseManager.DevicePause()
 	}
 	if b.Box != nil {
 		b.Box.CloseIdleConnections()
 	}
+	releaseIdleMemory()
 }
 
 func (b *BoxInstance) Wake() {
+	if !b.sleeping.CompareAndSwap(true, false) {
+		return
+	}
 	if b.pauseManager != nil {
 		b.pauseManager.DeviceWake()
 	}
+}
+
+func (b *BoxInstance) IsSleeping() bool {
+	return b.sleeping.Load()
 }
 
 func (b *BoxInstance) SetAsMain() {
@@ -379,6 +436,7 @@ func (b *BoxInstance) QueryStatsBatch(tags string) string {
 		return ""
 	}
 	var sb strings.Builder
+	var numBuf [24]byte
 	start := 0
 	for start <= len(tags) {
 		end := strings.IndexByte(tags[start:], '\n')
@@ -397,9 +455,9 @@ func (b *BoxInstance) QueryStatsBatch(tags string) string {
 		if tx != 0 || rx != 0 {
 			sb.WriteString(tag)
 			sb.WriteByte('\t')
-			sb.WriteString(strconv.FormatInt(tx, 10))
+			sb.Write(strconv.AppendInt(numBuf[:0], tx, 10))
 			sb.WriteByte('\t')
-			sb.WriteString(strconv.FormatInt(rx, 10))
+			sb.Write(strconv.AppendInt(numBuf[:0], rx, 10))
 			sb.WriteByte('\n')
 		}
 	}

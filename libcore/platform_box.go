@@ -11,7 +11,9 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
+	"time"
 
 	"github.com/matsuridayo/libneko/neko_log"
 	"github.com/sagernet/sing-box/adapter"
@@ -40,9 +42,21 @@ type boxPlatformInterfaceWrapper struct {
 	isConstrained         bool
 	myTunName             string
 
-	myAddrsMu sync.RWMutex
-	myAddrs   []netip.Addr
+	myAddrs atomic.Pointer[[]netip.Addr]
+
+	uidPkgMu    sync.RWMutex
+	uidPkgCache map[int32]uidPkgEntry
 }
+
+type uidPkgEntry struct {
+	pkg      string
+	expireAt int64
+}
+
+const (
+	uidPkgCacheTTLSeconds = 60
+	uidPkgCacheMaxEntries = 512
+)
 
 func newBoxPlatformInterface(iif BoxPlatformInterface) *boxPlatformInterfaceWrapper {
 	return &boxPlatformInterfaceWrapper{
@@ -197,9 +211,7 @@ func (w *boxPlatformInterfaceWrapper) OpenInterface(options *tun.Options, platfo
 	for _, p := range options.Inet6Address {
 		addrs = append(addrs, p.Addr())
 	}
-	w.myAddrsMu.Lock()
-	w.myAddrs = addrs
-	w.myAddrsMu.Unlock()
+	w.myAddrs.Store(&addrs)
 	return tunIf, nil
 }
 
@@ -400,7 +412,7 @@ func (w *boxPlatformInterfaceWrapper) FindConnectionOwner(request *adapter.FindC
 	}
 	var packages []string
 	if w.iif != nil {
-		if pkg, err := w.iif.PackageNameByUid(uid); err == nil && pkg != "" {
+		if pkg := w.lookupPackageByUidCached(uid); pkg != "" {
 			packages = []string{pkg}
 		}
 	}
@@ -408,6 +420,33 @@ func (w *boxPlatformInterfaceWrapper) FindConnectionOwner(request *adapter.FindC
 		UserId:              uid,
 		AndroidPackageNames: packages,
 	}, nil
+}
+
+func (w *boxPlatformInterfaceWrapper) lookupPackageByUidCached(uid int32) string {
+	now := time.Now().Unix()
+	w.uidPkgMu.RLock()
+	if w.uidPkgCache != nil {
+		if entry, ok := w.uidPkgCache[uid]; ok && now < entry.expireAt {
+			w.uidPkgMu.RUnlock()
+			return entry.pkg
+		}
+	}
+	w.uidPkgMu.RUnlock()
+
+	pkg, err := w.iif.PackageNameByUid(uid)
+	if err != nil {
+		return ""
+	}
+	w.uidPkgMu.Lock()
+	if w.uidPkgCache == nil || len(w.uidPkgCache) >= uidPkgCacheMaxEntries {
+		w.uidPkgCache = make(map[int32]uidPkgEntry, 32)
+	}
+	w.uidPkgCache[uid] = uidPkgEntry{
+		pkg:      pkg,
+		expireAt: now + uidPkgCacheTTLSeconds,
+	}
+	w.uidPkgMu.Unlock()
+	return pkg
 }
 
 func (w *boxPlatformInterfaceWrapper) UsePlatformWIFIMonitor() bool {
@@ -427,14 +466,11 @@ func (w *boxPlatformInterfaceWrapper) CancelNotification(identifier string, type
 }
 
 func (w *boxPlatformInterfaceWrapper) MyInterfaceAddress() []netip.Addr {
-	w.myAddrsMu.RLock()
-	defer w.myAddrsMu.RUnlock()
-	if len(w.myAddrs) == 0 {
+	p := w.myAddrs.Load()
+	if p == nil || len(*p) == 0 {
 		return nil
 	}
-	out := make([]netip.Addr, len(w.myAddrs))
-	copy(out, w.myAddrs)
-	return out
+	return *p
 }
 
 func (w *boxPlatformInterfaceWrapper) UsePlatformNeighborResolver() bool {
@@ -498,14 +534,18 @@ func (w *boxPlatformInterfaceWrapper) Write(p []byte) (n int, err error) {
 
 // Log writer
 
-type boxPlatformLogWriterWrapper struct{}
+type boxPlatformLogWriterWrapper struct {
+	maxLevel uint8
+}
 
-var boxPlatformLogWriter sblog.PlatformWriter = &boxPlatformLogWriterWrapper{}
+func newLevelFilteredLogWriter(maxLevel sblog.Level) sblog.PlatformWriter {
+	return &boxPlatformLogWriterWrapper{maxLevel: maxLevel}
+}
 
 func (w *boxPlatformLogWriterWrapper) DisableColors() bool { return true }
 
 func (w *boxPlatformLogWriterWrapper) WriteMessage(level uint8, message string) {
-	if neko_log.LogWriter == nil {
+	if level > w.maxLevel || neko_log.LogWriter == nil {
 		return
 	}
 	if !strings.HasSuffix(message, "\n") {

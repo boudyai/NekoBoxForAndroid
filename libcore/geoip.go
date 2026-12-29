@@ -14,9 +14,10 @@ type geoipCache struct {
 	countryMap map[string][]string
 }
 
-// loadGeoIPCache scans geoip.db once and caches CIDR strings by lowercase country code,
-// replacing the previous O(rules * 250 countries) repeated full-DB scans.
-func loadGeoIPCache(path string) (*geoipCache, error) {
+// loadGeoIPCache scans geoip.db once and caches CIDR strings only for the requested
+// lowercase country codes (or all codes when needed is nil), avoiding tens of megabytes
+// of unused CIDR string allocations at VPN startup.
+func loadGeoIPCache(path string, needed map[string]struct{}) (*geoipCache, error) {
 	reader, err := maxminddb.Open(path)
 	if err != nil {
 		return nil, err
@@ -24,7 +25,11 @@ func loadGeoIPCache(path string) (*geoipCache, error) {
 	defer reader.Close()
 
 	networks := reader.Networks(maxminddb.SkipAliasedNetworks)
-	countryMap := make(map[string][]string, 256)
+	initialCap := 256
+	if len(needed) > 0 {
+		initialCap = len(needed)
+	}
+	countryMap := make(map[string][]string, initialCap)
 	var (
 		ipNet           *net.IPNet
 		nextCountryCode string
@@ -35,6 +40,11 @@ func loadGeoIPCache(path string) (*geoipCache, error) {
 			return nil, fmt.Errorf("failed to get network: %w", err)
 		}
 		code := strings.ToLower(nextCountryCode)
+		if len(needed) > 0 {
+			if _, ok := needed[code]; !ok {
+				continue
+			}
+		}
 		countryMap[code] = append(countryMap[code], ipNet.String())
 	}
 	return &geoipCache{countryMap: countryMap}, nil

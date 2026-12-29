@@ -10,11 +10,24 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 
 	"golang.org/x/mobile/asset"
 )
 
+var assetsExtractOnce sync.Once
+
+func ensureAssetsExtracted() {
+	if intfNB4A == nil {
+		return
+	}
+	assetsExtractOnce.Do(extractAssets)
+}
+
 func extractAssets() {
+	if intfNB4A == nil {
+		return
+	}
 	useOfficialAssets := intfNB4A.UseOfficialAssets()
 
 	extract := func(name string) {
