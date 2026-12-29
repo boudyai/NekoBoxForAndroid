@@ -108,28 +108,36 @@ class StatsBar @JvmOverloads constructor(
         }
     }
 
+    private var lastTxRate: Long = -1L
+    private var lastRxRate: Long = -1L
     private var lastTxText: String? = null
     private var lastRxText: String? = null
 
     @SuppressLint("SetTextI18n")
     fun updateSpeed(txRate: Long, rxRate: Long) {
-        val txFormatted = "▲  ${
-            context.getString(
-                R.string.speed, Formatter.formatFileSize(context, txRate)
-            )
-        }"
-        if (txFormatted != lastTxText) {
-            lastTxText = txFormatted
-            txText.text = txFormatted
+        if (txRate != lastTxRate) {
+            lastTxRate = txRate
+            val txFormatted = "▲  ${
+                context.getString(
+                    R.string.speed, Formatter.formatFileSize(context, txRate)
+                )
+            }"
+            if (txFormatted != lastTxText) {
+                lastTxText = txFormatted
+                txText.text = txFormatted
+            }
         }
-        val rxFormatted = "▼  ${
-            context.getString(
-                R.string.speed, Formatter.formatFileSize(context, rxRate)
-            )
-        }"
-        if (rxFormatted != lastRxText) {
-            lastRxText = rxFormatted
-            rxText.text = rxFormatted
+        if (rxRate != lastRxRate) {
+            lastRxRate = rxRate
+            val rxFormatted = "▼  ${
+                context.getString(
+                    R.string.speed, Formatter.formatFileSize(context, rxRate)
+                )
+            }"
+            if (rxFormatted != lastRxText) {
+                lastRxText = rxFormatted
+                rxText.text = rxFormatted
+            }
         }
     }
 

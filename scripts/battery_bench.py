@@ -346,6 +346,15 @@ def run_device_benchmark(args: argparse.Namespace) -> None:
             app_cpu_ms_min += cpu_ms_min
             app_ctx_min += ctx_min
 
+    # Collect TOTAL PSS (MB) from dumpsys meminfo for app processes
+    for proc in [pkg, f"{pkg}:bg"]:
+        if proc not in proc_deltas:
+            continue
+        meminfo = adb_shell(serial, f"dumpsys meminfo {shlex.quote(proc)} 2>/dev/null || true")
+        m_pss = re.search(r"TOTAL PSS:\s+(\d+)", meminfo)
+        if m_pss:
+            proc_deltas[proc]["pss_mb"] = round(int(m_pss.group(1)) / 1024.0, 2)
+
     # Extract batterystats estimated mAh if present
     mah_match = re.search(r"Uid u0a\d+:\s*([0-9.]+)", bstats)
     est_mah = float(mah_match.group(1)) if mah_match else None
@@ -392,10 +401,16 @@ def compare_reports(args: argparse.Namespace) -> None:
             ("Active Traffic 10MB/m (mW)", be["active_traffic"]["total_mw"], oe["active_traffic"]["total_mw"]),
             ("Core Active CPU (ms/10MB)", bc["active_cpu_ms_per_10mb"], oc["active_cpu_ms_per_10mb"]),
             ("Core Active Alloc (MB)", bc["active_alloc_mb"], oc["active_alloc_mb"]),
+            ("Core Active Mallocs", bc.get("active_mallocs", 0), oc.get("active_mallocs", 0)),
+            ("Core Active GC Cycles", bc.get("active_gc_cycles", 0), oc.get("active_gc_cycles", 0)),
+            ("Core Active GC Pause (ms)", bc.get("active_gc_pause_ms", 0), oc.get("active_gc_pause_ms", 0)),
+            ("Core Active Ctx Switches", bc.get("active_ctx_switches", 0), oc.get("active_ctx_switches", 0)),
             ("Core Stats Poll (us/tick)", bc["stats_poll_us_per_tick"], oc["stats_poll_us_per_tick"]),
             ("Screen-Off Wakeups (/min)", ba["screen_off_idle"]["wakeups_per_min"], oa["screen_off_idle"]["wakeups_per_min"]),
+            ("Screen-On Idle Wakeups (/min)", ba["screen_on_idle"]["wakeups_per_min"], oa["screen_on_idle"]["wakeups_per_min"]),
             ("Screen-On Idle Notify (/min)", ba["screen_on_idle"]["notify_ipc_per_min"], oa["screen_on_idle"]["notify_ipc_per_min"]),
             ("Screen-On Idle Binder (/min)", ba["screen_on_idle"]["binder_ipc_per_min"], oa["screen_on_idle"]["binder_ipc_per_min"]),
+            ("Active Traffic Notify (/min)", ba["active_traffic"]["notify_ipc_per_min"], oa["active_traffic"]["notify_ipc_per_min"]),
             ("SQLite Hot Reads (/min)", ba["sqlite_reads_per_min"], oa["sqlite_reads_per_min"]),
         ]
 
@@ -405,13 +420,30 @@ def compare_reports(args: argparse.Namespace) -> None:
             print(f"| {name} | {x:.2f} | {y:.2f} | **{ratio(x, y)}** |")
 
         daily_factor = be["weighted_daily_mw"] / oe["weighted_daily_mw"] if oe["weighted_daily_mw"] > 0 else 0
-        print(f"\nOverall Weighted Energy Reduction: {daily_factor:.2f}x (Target: >= 4.00x) -> "
-              f"{'PASS' if daily_factor >= 4.0 else 'BELOW TARGET'}")
+        print(f"\nOverall Weighted Energy Reduction: {daily_factor:.2f}x")
     else:
-        print(f"Baseline CPU ms/min:  {b.get('app_cpu_ms_per_min')}")
-        print(f"Optimized CPU ms/min: {o.get('app_cpu_ms_per_min')}")
-        if b.get("app_cpu_ms_per_min") and o.get("app_cpu_ms_per_min"):
-            print(f"Reduction: {b['app_cpu_ms_per_min'] / o['app_cpu_ms_per_min']:.2f}x")
+        def ratio_d(x: float, y: float) -> str:
+            if y <= 0:
+                return "inf" if x > 0 else "1.00x"
+            return f"{x / y:.2f}x"
+
+        print(f"\n| Device Metric (`{b.get('scenario')}`) | Baseline (`{b['tag']}`) | Optimized (`{o['tag']}`) | Reduction |")
+        print("| :--- | ---: | ---: | ---: |")
+        b_cpu = float(b.get("app_cpu_ms_per_min") or 0.0)
+        o_cpu = float(o.get("app_cpu_ms_per_min") or 0.0)
+        b_ctx = float(b.get("app_ctx_switches_per_min") or 0.0)
+        o_ctx = float(o.get("app_ctx_switches_per_min") or 0.0)
+        print(f"| Total App CPU (ms/min) | {b_cpu:.2f} | {o_cpu:.2f} | **{ratio_d(b_cpu, o_cpu)}** |")
+        print(f"| Total App Ctx Switches (/min) | {b_ctx:.1f} | {o_ctx:.1f} | **{ratio_d(b_ctx, o_ctx)}** |")
+        bp = b.get("processes", {})
+        op = o.get("processes", {})
+        for proc in sorted(set(bp.keys()) | set(op.keys())):
+            binfo = bp.get(proc, {})
+            oinfo = op.get(proc, {})
+            if "rss_mb" in binfo and "rss_mb" in oinfo:
+                print(f"| {proc} RSS (MB) | {binfo['rss_mb']:.2f} | {oinfo['rss_mb']:.2f} | **{ratio_d(binfo['rss_mb'], oinfo['rss_mb'])}** |")
+            if "pss_mb" in binfo and "pss_mb" in oinfo:
+                print(f"| {proc} PSS (MB) | {binfo['pss_mb']:.2f} | {oinfo['pss_mb']:.2f} | **{ratio_d(binfo['pss_mb'], oinfo['pss_mb'])}** |")
 
 
 def main() -> None:

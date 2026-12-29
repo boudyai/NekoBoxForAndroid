@@ -7,90 +7,138 @@ import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import io.nekohasekai.sagernet.ktx.app
 import io.nekohasekai.sagernet.ktx.listenForPackageChanges
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import moe.matsuri.nb4a.plugin.Plugins
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 object PackageCache {
 
+    @Volatile
     lateinit var installedPackages: Map<String, PackageInfo>
-    lateinit var installedPluginPackages: Map<String, PackageInfo>
-    lateinit var installedApps: Map<String, ApplicationInfo>
-    lateinit var packageMap: Map<String, Int>
-    val uidMap = HashMap<Int, HashSet<String>>()
-    val loaded = Mutex(true)
-    var registerd = AtomicBoolean(false)
 
-    // called from init (suspend)
-    fun register() {
-        if (registerd.getAndSet(true)) return
-        reload()
+    @Volatile
+    lateinit var installedPluginPackages: Map<String, PackageInfo>
+
+    @Volatile
+    lateinit var installedApps: Map<String, ApplicationInfo>
+
+    @Volatile
+    lateinit var packageMap: Map<String, Int>
+
+    @Volatile
+    var uidMap: Map<Int, HashSet<String>> = emptyMap()
+
+    private val uidLock = Any()
+    private val fullLock = Any()
+    private val receiverRegistered = AtomicBoolean(false)
+
+    @Volatile
+    private var uidMapLoaded = false
+
+    @Volatile
+    private var fullLoaded = false
+
+    private fun ensureReceiverRegistered() {
+        if (!receiverRegistered.compareAndSet(false, true)) return
         app.listenForPackageChanges(false) {
-            reload()
+            if (fullLoaded) {
+                reload()
+            } else if (uidMapLoaded) {
+                reloadUidMap()
+            }
             labelMap.clear()
         }
-        loaded.unlock()
+    }
+
+    // Legacy entry point kept for compatibility
+    fun register() {
+        awaitLoadSync()
+    }
+
+    /**
+     * Lightweight UID <-> packageName index using [PackageManager.getInstalledApplications] with
+     * flags=0 (no permissions, providers, or metadata Bundles). Used by `:bg` per-app routing
+     * to avoid holding tens of MBs of PackageInfo/metaData objects in background service RAM.
+     */
+    @SuppressLint("InlinedApi")
+    fun reloadUidMap() {
+        synchronized(uidLock) {
+            val installed = app.packageManager.getInstalledApplications(0)
+            val newPkgMap = HashMap<String, Int>(installed.size)
+            val newUidMap = HashMap<Int, HashSet<String>>(installed.size)
+            for (info in installed) {
+                newPkgMap[info.packageName] = info.uid
+                newUidMap.getOrPut(info.uid) { HashSet() }.add(info.packageName)
+            }
+            packageMap = newPkgMap
+            uidMap = newUidMap
+            uidMapLoaded = true
+        }
+    }
+
+    fun awaitUidMapSync() {
+        if (uidMapLoaded) return
+        ensureReceiverRegistered()
+        if (!uidMapLoaded) {
+            reloadUidMap()
+        }
     }
 
     @SuppressLint("InlinedApi")
     fun reload() {
-        val rawPackageInfo = app.packageManager.getInstalledPackages(
-            PackageManager.MATCH_UNINSTALLED_PACKAGES
-                    or PackageManager.GET_PERMISSIONS
-                    or PackageManager.GET_PROVIDERS
-                    or PackageManager.GET_META_DATA
-        )
+        synchronized(fullLock) {
+            val rawPackageInfo = app.packageManager.getInstalledPackages(
+                PackageManager.MATCH_UNINSTALLED_PACKAGES
+                        or PackageManager.GET_PERMISSIONS
+                        or PackageManager.GET_PROVIDERS
+                        or PackageManager.GET_META_DATA
+            )
 
-        installedPackages = rawPackageInfo.filter {
-            when (it.packageName) {
-                "android" -> true
-                else -> it.requestedPermissions?.contains(Manifest.permission.INTERNET) == true
+            installedPackages = rawPackageInfo.filter {
+                when (it.packageName) {
+                    "android" -> true
+                    else -> it.requestedPermissions?.contains(Manifest.permission.INTERNET) == true
+                }
+            }.associateBy { it.packageName }
+
+            installedPluginPackages = rawPackageInfo.filter {
+                Plugins.isExe(it)
+            }.associateBy { it.packageName }
+
+            val installed = app.packageManager.getInstalledApplications(PackageManager.GET_META_DATA)
+            installedApps = installed.associateBy { it.packageName }
+            val newPkgMap = HashMap<String, Int>(installed.size)
+            val newUidMap = HashMap<Int, HashSet<String>>(installed.size)
+            for (info in installed) {
+                newPkgMap[info.packageName] = info.uid
+                newUidMap.getOrPut(info.uid) { HashSet() }.add(info.packageName)
             }
-        }.associateBy { it.packageName }
-
-        installedPluginPackages = rawPackageInfo.filter {
-            Plugins.isExe(it)
-        }.associateBy { it.packageName }
-
-        val installed = app.packageManager.getInstalledApplications(PackageManager.GET_META_DATA)
-        installedApps = installed.associateBy { it.packageName }
-        packageMap = installed.associate { it.packageName to it.uid }
-        uidMap.clear()
-        for (info in installed) {
-            val uid = info.uid
-            uidMap.getOrPut(uid) { HashSet() }.add(info.packageName)
+            synchronized(uidLock) {
+                packageMap = newPkgMap
+                uidMap = newUidMap
+                uidMapLoaded = true
+            }
+            fullLoaded = true
         }
     }
 
     operator fun get(uid: Int) = uidMap[uid]
-    operator fun get(packageName: String) = packageMap[packageName]
+    operator fun get(packageName: String) = if (uidMapLoaded) packageMap[packageName] else null
 
     fun awaitLoadSync() {
-        if (::packageMap.isInitialized) {
-            return
-        }
-        if (!registerd.get()) {
-            register()
-        }
-        if (::packageMap.isInitialized) {
-            return
-        }
-        runBlocking {
-            loaded.withLock {
-                // wait for the thread that won registerd.getAndSet(true) to finish reload()
-            }
+        if (fullLoaded) return
+        ensureReceiverRegistered()
+        if (!fullLoaded) {
+            reload()
         }
     }
 
-    private val labelMap = mutableMapOf<String, String>()
+    private val labelMap = ConcurrentHashMap<String, String>()
     fun loadLabel(packageName: String): String {
-        var label = labelMap[packageName]
-        if (label != null) return label
+        labelMap[packageName]?.let { return it }
         awaitLoadSync()
         val info = installedApps[packageName] ?: return packageName
-        label = info.loadLabel(app.packageManager).toString()
+        val label = info.loadLabel(app.packageManager).toString()
         labelMap[packageName] = label
         return label
     }

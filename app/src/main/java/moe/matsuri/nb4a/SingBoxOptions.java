@@ -435,6 +435,8 @@ public class SingBoxOptions {
 
         public Boolean store_fakeip;
 
+        public Boolean store_dns;
+
         public String path;
 
         public String cache_id;

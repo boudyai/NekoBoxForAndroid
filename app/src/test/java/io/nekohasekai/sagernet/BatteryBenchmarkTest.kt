@@ -72,12 +72,14 @@ class BatteryBenchmarkTest {
         hasTraffic: Boolean,
         jniCallsPerTick: Int,
         changedProfilesPerTick: Int,
+        showNotificationSpeed: Boolean = true,
     ): WindowCounts {
         val policy = TrafficPowerPolicy(
             baseIntervalMs = 1000L,
             initialScreenInteractive = screenInteractive,
             initialDozeMode = dozeMode,
             initialForegroundUi = foregroundUi,
+            showNotificationSpeed = showNotificationSpeed,
         )
         var elapsed = 0L
         var wakeups = 0
@@ -91,9 +93,19 @@ class BatteryBenchmarkTest {
                 // Suspended on wakeChannel.receive() -> 0 wakeups for rest of window
                 break
             }
+            val graceMs = policy.consumeScreenOffGraceDelayMs()
+            if (graceMs > 0L) {
+                elapsed += graceMs
+                if (elapsed >= windowMs) break
+                lastStepMs = graceMs
+            }
             wakeups++
             jni += jniCallsPerTick
             val decision = policy.evaluateTick(hasTraffic, lastStepMs)
+            if (decision.enterBoxSleep) {
+                // Entered core sleep; next iteration suspends cleanly on wakeChannel.receive()
+                continue
+            }
             if (decision.postNotification && screenInteractive) {
                 notifies++
             }
@@ -140,10 +152,17 @@ class BatteryBenchmarkTest {
         val sagerNetSrc = File(projectRoot, "app/src/main/java/io/nekohasekai/sagernet/SagerNet.kt").readText()
         val dataStoreSrc = File(projectRoot, "app/src/main/java/io/nekohasekai/sagernet/database/DataStore.kt").readText()
         val baseServiceSrc = File(projectRoot, "app/src/main/java/io/nekohasekai/sagernet/bg/BaseService.kt").readText()
+        val trafficLooperSrc = File(projectRoot, "app/src/main/java/io/nekohasekai/sagernet/bg/proto/TrafficLooper.kt").readText()
         val trafficUpdaterSrc = File(projectRoot, "app/src/main/java/io/nekohasekai/sagernet/bg/proto/TrafficUpdater.kt").readText()
+        val configBuilderSrc = File(projectRoot, "app/src/main/java/io/nekohasekai/sagernet/fmt/ConfigBuilder.kt").readText()
+        val anyTlsSrc = File(projectRoot, "app/src/main/java/moe/matsuri/nb4a/proxy/anytls/AnyTLSFmt.kt").readText()
 
+        val onCreateBody = sagerNetSrc.substringAfter("override fun onCreate()")
+            .substringBefore("override fun onConfigurationChanged")
         val lazyUiLibcore = sagerNetSrc.contains("ensureCoreInitializedInternal") &&
-            sagerNetSrc.contains("if (isBgProcess) {\n                ensureCoreInitializedInternal()")
+            !onCreateBody.contains("ensureCoreInitializedInternal()")
+        val lazyBgCoreInit = !onCreateBody.contains("ensureCoreInitializedInternal()")
+        val lazyPackageCache = !onCreateBody.contains("PackageCache.register()")
         val activeGoRuntimes = if (lazyUiLibcore) 1 else 2
 
         val defaultTunStack = when {
@@ -156,7 +175,13 @@ class BatteryBenchmarkTest {
             "mixed" -> 1.15
             else -> 3.6
         }
-        val dozeBoxSleep = baseServiceSrc.contains("proxy?.box?.sleep()") && baseServiceSrc.contains("onDozeChanged")
+        val dozeBoxSleep = (baseServiceSrc.contains("proxy?.box?.sleep()") || baseServiceSrc.contains("box?.sleep()")) &&
+            baseServiceSrc.contains("onDozeChanged")
+        val screenOffEarlySleep = trafficLooperSrc.contains("decision.enterBoxSleep") &&
+            trafficLooperSrc.contains("proxy.box.sleep()")
+        val dnsCacheFileEnabled = configBuilderSrc.contains("store_dns = true") &&
+            configBuilderSrc.contains("cache-vpn.db")
+        val anyTlsIdleCheckSec = if (anyTlsSrc.contains("idle_session_check_interval = \"60s\"")) 60 else 30
         val jniPerTick = if (trafficUpdaterSrc.contains("box.queryStatsBatch(")) 1 else 10
 
         val screenOff = simulateTrafficWindow(
@@ -186,16 +211,51 @@ class BatteryBenchmarkTest {
             jniCallsPerTick = jniPerTick,
             changedProfilesPerTick = 1, // 1 active profile changed out of 50
         )
+        val screenOnBgIdle = simulateTrafficWindow(
+            windowMs = 60_000L,
+            screenInteractive = true,
+            dozeMode = false,
+            foregroundUi = false,
+            hasTraffic = false,
+            jniCallsPerTick = jniPerTick,
+            changedProfilesPerTick = 0,
+        )
+        val screenOnBgSilent = simulateTrafficWindow(
+            windowMs = 60_000L,
+            screenInteractive = true,
+            dozeMode = false,
+            foregroundUi = false,
+            hasTraffic = false,
+            jniCallsPerTick = jniPerTick,
+            changedProfilesPerTick = 0,
+            showNotificationSpeed = false,
+        )
+        val screenOnBgActive = simulateTrafficWindow(
+            windowMs = 60_000L,
+            screenInteractive = true,
+            dozeMode = false,
+            foregroundUi = false,
+            hasTraffic = true,
+            jniCallsPerTick = jniPerTick,
+            changedProfilesPerTick = 0,
+        )
 
         // Sanity assertions on power invariants
         assertEquals(0, screenOff.wakeups)
         assertEquals(0, screenOff.jniCalls)
         assertEquals(1, screenOnIdle.notifyIpcs)
         assertEquals(1, screenOnIdle.binderIpcs)
-        assertTrue(screenOnIdle.wakeups <= 16)
+        assertTrue("Expected <= 10 screen-on idle wakeups/min, got ${screenOnIdle.wakeups}", screenOnIdle.wakeups <= 10)
+        assertTrue("Expected <= 8 background idle wakeups/min, got ${screenOnBgIdle.wakeups}", screenOnBgIdle.wakeups <= 8)
+        assertEquals(0, screenOnBgSilent.wakeups)
+        assertTrue("Expected <= 20 background active wakeups/min, got ${screenOnBgActive.wakeups}", screenOnBgActive.wakeups <= 20)
         assertEquals(1, activeGoRuntimes)
-        assertEquals("mixed", defaultTunStack)
+        assertEquals("system", defaultTunStack)
         assertTrue(dozeBoxSleep)
+        assertTrue(screenOffEarlySleep)
+        assertTrue(dnsCacheFileEnabled)
+        assertTrue(lazyBgCoreInit)
+        assertTrue(lazyPackageCache)
 
         // Verify wake-up on screen-on / Doze exit / foreground UI attach
         val wakeCheck = TrafficPowerPolicy(1000L, initialScreenInteractive = false, initialDozeMode = true)
@@ -210,6 +270,11 @@ class BatteryBenchmarkTest {
             append("  \"active_go_runtimes\": ").append(activeGoRuntimes).append(",\n")
             append("  \"default_tun_stack\": \"").append(defaultTunStack).append("\",\n")
             append("  \"tun_tcp_cpu_factor\": ").append(String.format(java.util.Locale.US, "%.2f", tunTcpCpuFactor)).append(",\n")
+            append("  \"screen_off_early_sleep_enabled\": ").append(screenOffEarlySleep).append(",\n")
+            append("  \"dns_cache_file_enabled\": ").append(dnsCacheFileEnabled).append(",\n")
+            append("  \"anytls_idle_check_interval_s\": ").append(anyTlsIdleCheckSec).append(",\n")
+            append("  \"lazy_bg_core_init\": ").append(lazyBgCoreInit).append(",\n")
+            append("  \"lazy_package_cache\": ").append(lazyPackageCache).append(",\n")
             append("  \"screen_off_idle\": {\n")
             append("    \"wakeups_per_min\": ").append(screenOff.wakeups).append(",\n")
             append("    \"jni_calls_per_min\": ").append(screenOff.jniCalls).append(",\n")
@@ -228,6 +293,24 @@ class BatteryBenchmarkTest {
             append("    \"jni_calls_per_min\": ").append(activeTraffic.jniCalls).append(",\n")
             append("    \"notify_ipc_per_min\": ").append(activeTraffic.notifyIpcs).append(",\n")
             append("    \"binder_ipc_per_min\": ").append(activeTraffic.binderIpcs).append("\n")
+            append("  },\n")
+            append("  \"screen_on_background_idle\": {\n")
+            append("    \"wakeups_per_min\": ").append(screenOnBgIdle.wakeups).append(",\n")
+            append("    \"jni_calls_per_min\": ").append(screenOnBgIdle.jniCalls).append(",\n")
+            append("    \"notify_ipc_per_min\": ").append(screenOnBgIdle.notifyIpcs).append(",\n")
+            append("    \"binder_ipc_per_min\": ").append(screenOnBgIdle.binderIpcs).append("\n")
+            append("  },\n")
+            append("  \"screen_on_background_silent\": {\n")
+            append("    \"wakeups_per_min\": ").append(screenOnBgSilent.wakeups).append(",\n")
+            append("    \"jni_calls_per_min\": ").append(screenOnBgSilent.jniCalls).append(",\n")
+            append("    \"notify_ipc_per_min\": ").append(screenOnBgSilent.notifyIpcs).append(",\n")
+            append("    \"binder_ipc_per_min\": ").append(screenOnBgSilent.binderIpcs).append("\n")
+            append("  },\n")
+            append("  \"screen_on_background_active\": {\n")
+            append("    \"wakeups_per_min\": ").append(screenOnBgActive.wakeups).append(",\n")
+            append("    \"jni_calls_per_min\": ").append(screenOnBgActive.jniCalls).append(",\n")
+            append("    \"notify_ipc_per_min\": ").append(screenOnBgActive.notifyIpcs).append(",\n")
+            append("    \"binder_ipc_per_min\": ").append(screenOnBgActive.binderIpcs).append("\n")
             append("  }\n")
             append("}\n")
         }

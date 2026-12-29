@@ -734,7 +734,8 @@ class ConfigurationFragment @JvmOverloads constructor(
                         var address = profile.requireBean().serverAddress
                         if (!address.isIpAddress()) {
                             try {
-                                val resolved = SagerNet.underlyingNetwork?.getAllByName(address)
+                                val net = SagerNet.underlyingNetwork ?: SagerNet.findBestNonVpnNetwork()
+                                val resolved = net?.getAllByName(address)
                                     ?: java.net.InetAddress.getAllByName(address)
                                 if (resolved.isNotEmpty()) {
                                     address = resolved[0].hostAddress
@@ -753,8 +754,9 @@ class ConfigurationFragment @JvmOverloads constructor(
                             if (icmpPing) {
                                 // removed
                             } else {
+                                val net = SagerNet.underlyingNetwork ?: SagerNet.findBestNonVpnNetwork()
                                 val socket =
-                                    SagerNet.underlyingNetwork?.socketFactory?.createSocket()
+                                    net?.socketFactory?.createSocket()
                                         ?: Socket()
                                 try {
                                     socket.soTimeout = 3000

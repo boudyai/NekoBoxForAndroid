@@ -99,7 +99,7 @@ class NativeInterface : BoxPlatformInterface, NB4AInterface {
     }
 
     override fun packageNameByUid(uid: Int): String {
-        PackageCache.awaitLoadSync()
+        PackageCache.awaitUidMapSync()
 
         if (uid <= 1000L) {
             return "android"
@@ -114,7 +114,7 @@ class NativeInterface : BoxPlatformInterface, NB4AInterface {
     }
 
     override fun uidByPackageName(packageName: String): Int {
-        PackageCache.awaitLoadSync()
+        PackageCache.awaitUidMapSync()
         return PackageCache[packageName] ?: 0
     }
 

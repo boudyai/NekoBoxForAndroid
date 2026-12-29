@@ -26,7 +26,9 @@ class TrafficLooper(
     private val tagMap = ConcurrentHashMap<String, TrafficUpdater.TrafficLooperData>() // tag to 1 data
     private val wakeChannel = Channel<Unit>(Channel.CONFLATED)
     private val uiAttachEpoch = AtomicLong(0L)
+    private val boxPowerLock = Any()
     private val baseDelayMs: Long = DataStore.speedInterval.toLong()
+    private val showNotificationSpeed: Boolean = baseDelayMs > 0L
 
     // Initialized eagerly at construction so screen/Doze/UI callbacks arriving before loop() starts are never dropped.
     private val powerPolicy = TrafficPowerPolicy(
@@ -36,22 +38,42 @@ class TrafficLooper(
         initialForegroundUi = data.binder.callbackIdMap.containsValue(
             SagerConnection.CONNECTION_ID_MAIN_ACTIVITY_FOREGROUND
         ),
+        showNotificationSpeed = showNotificationSpeed,
     )
 
+    private fun syncBoxSleepStateLocked() {
+        val box = data.proxy?.takeIf { it.isInitialized() }?.box ?: return
+        if (powerPolicy.isBoxSleeping()) {
+            runCatching { box.sleep() }
+        } else {
+            runCatching { box.wake() }
+        }
+    }
+
     fun onScreenInteractiveChanged(interactive: Boolean) {
-        if (powerPolicy.setScreenInteractive(interactive)) {
+        val signal = powerPolicy.setScreenInteractive(interactive)
+        if (interactive) {
+            synchronized(boxPowerLock) { syncBoxSleepStateLocked() }
+        }
+        if (signal) {
             wakeChannel.trySend(Unit)
         }
     }
 
     fun onDozeChanged(doze: Boolean) {
-        if (powerPolicy.setDozeMode(doze)) {
+        val signal = powerPolicy.setDozeMode(doze)
+        synchronized(boxPowerLock) { syncBoxSleepStateLocked() }
+        if (signal) {
             wakeChannel.trySend(Unit)
         }
     }
 
     fun onUiForegroundChanged(foreground: Boolean) {
-        if (powerPolicy.setForegroundUi(foreground)) {
+        val signal = powerPolicy.setForegroundUi(foreground)
+        if (foreground) {
+            synchronized(boxPowerLock) { syncBoxSleepStateLocked() }
+        }
+        if (signal) {
             if (foreground) uiAttachEpoch.incrementAndGet()
             wakeChannel.trySend(Unit)
         }
@@ -59,7 +81,9 @@ class TrafficLooper(
 
     fun onForegroundUiAttached() {
         uiAttachEpoch.incrementAndGet()
-        if (powerPolicy.onForegroundUiAttached()) {
+        val signal = powerPolicy.onForegroundUiAttached()
+        synchronized(boxPowerLock) { syncBoxSleepStateLocked() }
+        if (signal) {
             wakeChannel.trySend(Unit)
         }
     }
@@ -127,10 +151,9 @@ class TrafficLooper(
     }
 
     private suspend fun loop() {
-        val delayMs = baseDelayMs
+        val delayMs = baseDelayMs.coerceAtLeast(1000L)
         val showDirectSpeed = DataStore.showDirectSpeed
         val profileTrafficStatistics = DataStore.profileTrafficStatistics
-        if (delayMs <= 0L) return
 
         val policy = powerPolicy
 
@@ -145,7 +168,7 @@ class TrafficLooper(
         var lastSleepMs = delayMs
 
         while (currentCoroutineContext().isActive) {
-            // Completely suspend polling while screen is off or in Doze and no foreground UI is bound.
+            // Completely suspend polling while in Doze, screen-off sleep, or background with speed off.
             if (trafficUpdater != null && policy.shouldPause()) {
                 // Drain any stale wake signal before suspending cleanly until state changes.
                 while (wakeChannel.tryReceive().isSuccess) {
@@ -154,8 +177,10 @@ class TrafficLooper(
                 if (policy.shouldPause()) {
                     wakeChannel.receive()
                     if (!currentCoroutineContext().isActive) return
-                    trafficUpdater.drainAndResetTimestamps()
-                    lastSleepMs = delayMs
+                    if (!policy.shouldPause()) {
+                        trafficUpdater.drainAndResetTimestamps()
+                        lastSleepMs = delayMs
+                    }
                     continue
                 }
             }
@@ -200,12 +225,60 @@ class TrafficLooper(
                     box = proxy.box, items = idMap.values.toList()
                 )
                 proxy.box.setV2rayStats(tags.joinToString("\n"))
+                // Re-evaluate pause/sleep immediately after initializing counters (e.g. speedInterval == 0)
+                if (policy.shouldPause()) continue
+            }
+
+            // On transition to screen-off (without waiting 30-60 min for Doze), drain pre-screen-off
+            // bytes and wait one quiet window before deciding whether to enter core sleep.
+            val graceMs = policy.consumeScreenOffGraceDelayMs()
+            if (graceMs > 0L) {
+                trafficUpdater.drainAndResetTimestamps()
+                while (wakeChannel.tryReceive().isSuccess) {
+                    if (!policy.isScreenOffAwaitingSleep()) break
+                }
+                if (!policy.isScreenOffAwaitingSleep()) {
+                    continue
+                }
+                var remainingMs = graceMs
+                var stateChanged = false
+                while (remainingMs > 0L && currentCoroutineContext().isActive) {
+                    val waitStart = System.nanoTime() / 1_000_000L
+                    val woke = withTimeoutOrNull(remainingMs) {
+                        wakeChannel.receive()
+                        true
+                    } ?: false
+                    val waited = (System.nanoTime() / 1_000_000L - waitStart).coerceAtLeast(0L)
+                    remainingMs -= waited
+                    if (woke) {
+                        if (!policy.isScreenOffAwaitingSleep()) {
+                            stateChanged = true
+                            break
+                        }
+                    } else {
+                        break
+                    }
+                }
+                if (!currentCoroutineContext().isActive) return
+                if (stateChanged || !policy.isScreenOffAwaitingSleep()) {
+                    continue
+                }
+                lastSleepMs = graceMs
             }
 
             val hasTraffic = trafficUpdater.updateAllBatch()
             if (!currentCoroutineContext().isActive) return
 
             val decision = policy.evaluateTick(hasTraffic, lastSleepMs)
+
+            if (decision.enterBoxSleep) {
+                synchronized(boxPowerLock) {
+                    if (policy.isBoxSleeping()) {
+                        runCatching { proxy.box.sleep() }
+                    }
+                }
+                continue
+            }
 
             // add all non-bypass to "main"
             var mainTxRate = 0L
@@ -275,12 +348,16 @@ class TrafficLooper(
                 }
             }
 
-            // Interruptible sleep so screen-on / foreground-attach wakes up immediately
-            val sleepStart = System.currentTimeMillis()
-            withTimeoutOrNull(decision.nextDelayMs) {
-                wakeChannel.receive()
+            // Interruptible sleep so screen-on / screen-off / foreground-attach wakes up immediately
+            if (decision.nextDelayMs > 0L) {
+                val sleepStart = System.nanoTime() / 1_000_000L
+                withTimeoutOrNull(decision.nextDelayMs) {
+                    wakeChannel.receive()
+                }
+                lastSleepMs = (System.nanoTime() / 1_000_000L - sleepStart).coerceAtLeast(0L)
+            } else {
+                lastSleepMs = 0L
             }
-            lastSleepMs = (System.currentTimeMillis() - sleepStart).coerceAtLeast(0L)
         }
     }
 }

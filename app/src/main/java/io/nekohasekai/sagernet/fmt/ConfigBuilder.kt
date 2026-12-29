@@ -340,21 +340,39 @@ fun buildConfig(
     }
 
     return MyOptions().apply {
-        if (!forTest && DataStore.enableClashAPI) experimental = ExperimentalOptions().apply {
-            clash_api = ClashAPIOptions().apply {
-                external_controller = "127.0.0.1:9090"
-                external_ui = "../files/yacd"
+        if (!forTest && !forExport) {
+            experimental = ExperimentalOptions().apply {
+                // Persist DNS (and FakeIP when enabled) cache in an isolated bbolt DB for the
+                // main VPN instance so repeated lookups across reconnects avoid cellular radio wakeups.
+                // Never enabled for TestInstance (forTest=true) to avoid bbolt flock contention.
+                cache_file = CacheFile().apply {
+                    enabled = true
+                    path = "cache-vpn.db"
+                    store_dns = true
+                    store_fakeip = useFakeDns
+                }
+                if (DataStore.enableClashAPI) {
+                    clash_api = ClashAPIOptions().apply {
+                        external_controller = "127.0.0.1:9090"
+                        external_ui = "../files/yacd"
+                    }
+                }
             }
         }
 
         log = LogOptions().apply {
-            level = when (DataStore.logLevel) {
-                0 -> "panic"
-                1 -> "warn"
-                2 -> "info"
-                3 -> "debug"
-                4 -> "trace"
-                else -> "info"
+            val lvl = DataStore.logLevel
+            if (lvl == 0) {
+                disabled = true
+                level = "panic"
+            } else {
+                level = when (lvl) {
+                    1 -> "warn"
+                    2 -> "info"
+                    3 -> "debug"
+                    4 -> "trace"
+                    else -> "info"
+                }
             }
         }
 
@@ -673,7 +691,7 @@ fun buildConfig(
         // apply user rules
         for (rule in extraRules) {
             if (rule.packages.isNotEmpty()) {
-                PackageCache.awaitLoadSync()
+                PackageCache.awaitUidMapSync()
             }
             val uidList = rule.packages.map {
                 if (!isVPN) {
@@ -689,7 +707,7 @@ fun buildConfig(
 
             val ruleObj = Rule_DefaultOptions().apply {
                 if (uidList.isNotEmpty()) {
-                    PackageCache.awaitLoadSync()
+                    PackageCache.awaitUidMapSync()
                     user_id = uidList
                 }
                 var domainList: List<String>? = null
