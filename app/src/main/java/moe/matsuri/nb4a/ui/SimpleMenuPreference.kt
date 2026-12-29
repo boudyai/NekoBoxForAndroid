@@ -17,16 +17,19 @@
 package moe.matsuri.nb4a.ui
 
 import android.content.Context
+import android.content.res.Configuration
 import android.util.AttributeSet
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ArrayAdapter
 import android.widget.Spinner
+import androidx.annotation.ColorInt
 import androidx.core.content.ContextCompat
 import androidx.preference.DropDownPreference
 import androidx.preference.PreferenceViewHolder
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.ktx.getColorAttr
+import kotlin.math.roundToInt
 
 /**
  * Bend [DropDownPreference] to support
@@ -42,12 +45,50 @@ open class SimpleMenuPreference
     defStyleRes: Int = 0
 ) : DropDownPreference(context!!, attrs, defStyleAttr, defStyleRes) {
 
+    companion object {
+        private const val NIGHT_SELECTED_TINT_ALPHA = 0.24f
+        private const val DAY_FALLBACK_TINT_ALPHA = 0.20f
+
+        @ColorInt
+        internal fun selectedItemBackgroundColor(
+            @ColorInt baseBackground: Int,
+            @ColorInt accentColor: Int,
+            @ColorInt material100Color: Int,
+            isNightMode: Boolean,
+        ): Int {
+            if (isNightMode) {
+                return blendOver(baseBackground, accentColor, NIGHT_SELECTED_TINT_ALPHA)
+            }
+            return if (ExtendedKeyboard.relativeLuminance(material100Color) >= 0.5) {
+                material100Color
+            } else {
+                blendOver(baseBackground, accentColor, DAY_FALLBACK_TINT_ALPHA)
+            }
+        }
+
+        @ColorInt
+        internal fun blendOver(
+            @ColorInt background: Int,
+            @ColorInt foreground: Int,
+            alpha: Float,
+        ): Int {
+            val inv = 1f - alpha
+            val r = (((foreground shr 16) and 0xFF) * alpha + ((background shr 16) and 0xFF) * inv).roundToInt().coerceIn(0, 255)
+            val g = (((foreground shr 8) and 0xFF) * alpha + ((background shr 8) and 0xFF) * inv).roundToInt().coerceIn(0, 255)
+            val b = ((foreground and 0xFF) * alpha + (background and 0xFF) * inv).roundToInt().coerceIn(0, 255)
+            return (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+        }
+    }
+
     private lateinit var mAdapter: SimpleMenuAdapter
 
     override fun onBindViewHolder(holder: PreferenceViewHolder) {
         super.onBindViewHolder(holder)
         val mSpinner = holder.itemView.findViewById<Spinner>(androidx.preference.R.id.spinner)
         mSpinner.layoutParams.width = ViewGroup.LayoutParams.WRAP_CONTENT
+        if (::mAdapter.isInitialized) {
+            mAdapter.currentPosition = entryValues?.indexOf(value) ?: -1
+        }
     }
 
     override fun createAdapter(): ArrayAdapter<CharSequence?> {
@@ -58,7 +99,7 @@ open class SimpleMenuPreference
     override fun setValue(value: String?) {
         super.setValue(value)
         if (::mAdapter.isInitialized) {
-            mAdapter.currentPosition = entryValues.indexOf(value)
+            mAdapter.currentPosition = entryValues?.indexOf(value) ?: -1
             mAdapter.notifyDataSetChanged()
         }
     }
@@ -70,15 +111,23 @@ open class SimpleMenuPreference
 
         override fun getDropDownView(position: Int, convertView: View?, parent: ViewGroup): View {
             val view: View = super.getDropDownView(position, convertView, parent)
+            val baseBackground = ContextCompat.getColor(
+                context,
+                R.color.preference_simple_menu_background
+            )
             if (position == currentPosition) {
-                view.setBackgroundColor(context.getColorAttr(R.attr.colorMaterial100))
-            } else {
-                view.setBackgroundColor(
-                    ContextCompat.getColor(
-                        context,
-                        R.color.preference_simple_menu_background
-                    )
+                val isNightMode =
+                    (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                        Configuration.UI_MODE_NIGHT_YES
+                val selectedBg = selectedItemBackgroundColor(
+                    baseBackground = baseBackground,
+                    accentColor = context.getColorAttr(androidx.appcompat.R.attr.colorAccent),
+                    material100Color = context.getColorAttr(R.attr.colorMaterial100),
+                    isNightMode = isNightMode,
                 )
+                view.setBackgroundColor(selectedBg)
+            } else {
+                view.setBackgroundColor(baseBackground)
             }
             return view
         }

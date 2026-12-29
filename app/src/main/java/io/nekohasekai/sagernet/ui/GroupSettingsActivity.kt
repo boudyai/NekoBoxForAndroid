@@ -5,11 +5,13 @@ import android.app.Activity
 import android.content.DialogInterface
 import android.content.Intent
 import android.os.Bundle
+import android.os.Looper
 import android.os.Parcelable
 import android.view.Menu
 import android.view.MenuItem
 import android.view.View
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.LayoutRes
 import androidx.appcompat.app.AlertDialog
@@ -201,11 +203,36 @@ class GroupSettingsActivity(
 
     companion object {
         const val EXTRA_GROUP_ID = "id"
+        private const val TAG_UNSAVED_CHANGES = "unsaved_changes"
+    }
+
+    private val unsavedChangesBackCallback = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() {
+            showUnsavedChangesDialog()
+        }
+    }
+
+    private fun showUnsavedChangesDialog() {
+        if (supportFragmentManager.findFragmentByTag(TAG_UNSAVED_CHANGES) == null) {
+            UnsavedChangesDialogFragment().apply { key() }
+                .show(supportFragmentManager, TAG_UNSAVED_CHANGES)
+        }
+    }
+
+    private fun syncBackCallback() {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            unsavedChangesBackCallback.isEnabled = needSave()
+        } else {
+            runOnUiThread {
+                unsavedChangesBackCallback.isEnabled = needSave()
+            }
+        }
     }
 
     @SuppressLint("CommitTransaction")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        onBackPressedDispatcher.addCallback(this, unsavedChangesBackCallback)
         setSupportActionBar(findViewById(R.id.toolbar))
         supportActionBar?.apply {
             setTitle(R.string.group_settings)
@@ -237,11 +264,19 @@ class GroupSettingsActivity(
 
                     DataStore.dirty = false
                     DataStore.profileCacheStore.registerChangeListener(this@GroupSettingsActivity)
+                    syncBackCallback()
                 }
             }
-
+        } else {
+            DataStore.profileCacheStore.registerChangeListener(this)
+            syncBackCallback()
         }
 
+    }
+
+    override fun onResume() {
+        super.onResume()
+        syncBackCallback()
     }
 
     suspend fun saveAndExit() {
@@ -276,15 +311,19 @@ class GroupSettingsActivity(
         return true
     }
 
-    override fun onOptionsItemSelected(item: MenuItem) = child.onOptionsItemSelected(item)
-
-    override fun onBackPressed() {
-        if (needSave()) {
-            UnsavedChangesDialogFragment().apply { key() }.show(supportFragmentManager, null)
-        } else super.onBackPressed()
+    override fun onOptionsItemSelected(item: MenuItem): Boolean {
+        if (item.itemId == android.R.id.home) {
+            return onSupportNavigateUp()
+        }
+        return (supportFragmentManager.findFragmentById(R.id.settings) as? MyPreferenceFragmentCompat)
+            ?.onOptionsItemSelected(item) ?: super.onOptionsItemSelected(item)
     }
 
     override fun onSupportNavigateUp(): Boolean {
+        if (needSave()) {
+            showUnsavedChangesDialog()
+            return true
+        }
         if (!super.onSupportNavigateUp()) finish()
         return true
     }
@@ -298,6 +337,7 @@ class GroupSettingsActivity(
         if (key != Key.PROFILE_DIRTY) {
             DataStore.dirty = true
         }
+        syncBackCallback()
     }
 
     class MyPreferenceFragmentCompat : PreferenceFragmentCompat() {

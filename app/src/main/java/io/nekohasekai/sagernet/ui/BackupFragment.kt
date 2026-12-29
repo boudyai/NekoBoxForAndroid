@@ -29,9 +29,22 @@ import moe.matsuri.nb4a.utils.Util
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.text.SimpleDateFormat
 import java.util.*
 
 class BackupFragment : NamedFragment(R.layout.layout_backup) {
+
+    companion object {
+        internal fun buildBackupFileName(
+            date: Date = Date(),
+            timeZone: TimeZone = TimeZone.getDefault(),
+        ): String {
+            val formatter = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.ROOT).apply {
+                this.timeZone = timeZone
+            }
+            return "nekobox_backup_${formatter.format(date)}.json"
+        }
+    }
 
     override fun name0() = app.getString(R.string.backup)
 
@@ -84,7 +97,7 @@ class BackupFragment : NamedFragment(R.layout.layout_backup) {
                 )
                 onMainDispatcher {
                     startFilesForResult(
-                        exportSettings, "nekobox_backup_${Date().toLocaleString()}.json"
+                        exportSettings, buildBackupFileName()
                     )
                 }
             }
@@ -99,7 +112,7 @@ class BackupFragment : NamedFragment(R.layout.layout_backup) {
                 )
                 app.cacheDir.mkdirs()
                 val cacheFile = File(
-                    app.cacheDir, "nekobox_backup_${Date().toLocaleString()}.json"
+                    app.cacheDir, buildBackupFileName()
                 )
                 cacheFile.writeText(content)
                 onMainDispatcher {
