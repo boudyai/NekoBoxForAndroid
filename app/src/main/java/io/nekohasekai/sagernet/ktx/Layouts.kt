@@ -17,6 +17,8 @@ class FixedLinearLayoutManager(val recyclerView: RecyclerView) :
     }
 
     private var listenerDisabled = false
+    private val itemLocation = Rect()
+    private val fabLocation = Rect()
 
     override fun scrollVerticallyBy(
         dx: Int, recycler: RecyclerView.Recycler,
@@ -39,8 +41,8 @@ class FixedLinearLayoutManager(val recyclerView: RecyclerView) :
             val view =
                 (recyclerView.findViewHolderForAdapterPosition(findLastVisibleItemPosition())
                     ?: return scrollRange).itemView
-            val itemLocation = Rect().also { view.getGlobalVisibleRect(it) }
-            val fabLocation = Rect().also { activity.binding.fab.getGlobalVisibleRect(it) }
+            view.getGlobalVisibleRect(itemLocation)
+            activity.binding.fab.getGlobalVisibleRect(fabLocation)
             if (!itemLocation.contains(fabLocation.left, fabLocation.top) && !itemLocation.contains(
                     fabLocation.right,
                     fabLocation.bottom

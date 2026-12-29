@@ -23,6 +23,7 @@ import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.SagerNet
 import io.nekohasekai.sagernet.database.*
 import io.nekohasekai.sagernet.database.preference.OnPreferenceDataStoreChangeListener
+import io.nekohasekai.sagernet.group.SubscriptionLinkParser
 import io.nekohasekai.sagernet.ktx.Logs
 import io.nekohasekai.sagernet.ktx.applyDefaultValues
 import io.nekohasekai.sagernet.ktx.onMainDispatcher
@@ -73,8 +74,14 @@ class GroupSettingsActivity(
 
         val isSubscription = type == GroupType.SUBSCRIPTION
         if (isSubscription) {
+            val rawSubLink = DataStore.subscriptionLink
+            val parsedSub = SubscriptionLinkParser.parseSubscriptionLink(rawSubLink)
+            val resolvedLink = parsedSub?.url ?: rawSubLink.trim()
+            if (DataStore.groupName.isBlank() && !parsedSub?.name.isNullOrBlank()) {
+                name = parsedSub!!.name
+            }
             subscription = (subscription ?: SubscriptionBean().applyDefaultValues()).apply {
-                link = DataStore.subscriptionLink
+                link = resolvedLink
                 forceResolve = DataStore.subscriptionForceResolve
                 deduplication = DataStore.subscriptionDeduplication
                 updateWhenConnectedOnly = DataStore.subscriptionUpdateWhenConnectedOnly
@@ -248,9 +255,10 @@ class GroupSettingsActivity(
                 finish()
                 return
             }
+            val normalizedLink = SubscriptionLinkParser.unwrapSubscriptionUrl(DataStore.subscriptionLink)
             val keepUserInfo = (entity.type == GroupType.SUBSCRIPTION &&
                     DataStore.groupType == GroupType.SUBSCRIPTION &&
-                    entity.subscription?.link == DataStore.subscriptionLink)
+                    entity.subscription?.link == normalizedLink)
             if (!keepUserInfo) {
                 entity.subscription?.subscriptionUserinfo = "";
             }

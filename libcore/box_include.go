@@ -2,6 +2,7 @@ package libcore
 
 import (
 	"context"
+	"libcore/xhttp"
 
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/adapter/certificate"
@@ -78,6 +79,7 @@ func nekoboxAndroidOutboundRegistry() *outbound.Registry {
 	hysteria.RegisterOutbound(registry)
 	tuic.RegisterOutbound(registry)
 	hysteria2.RegisterOutbound(registry)
+	xhttp.RegisterOutbounds(registry)
 
 	return registry
 }

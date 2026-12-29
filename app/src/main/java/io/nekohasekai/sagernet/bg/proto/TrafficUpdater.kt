@@ -19,7 +19,8 @@ class TrafficUpdater(
     )
 
     private var cachedTags: String = ""
-    private var cachedTagCount: Int = -1
+    private var cachedItemTags: Array<String?> = emptyArray()
+    private var cachedItemIgnored: BooleanArray = BooleanArray(0)
 
     /**
      * Drains any bytes accumulated in Go counters during screen-off/Doze suspension,
@@ -71,20 +72,32 @@ class TrafficUpdater(
     }
 
     private fun buildActiveTagsQuery(): String {
-        val unique = LinkedHashSet<String>()
-        items.forEach { item ->
+        val n = items.size
+        if (n == cachedItemTags.size && n > 0) {
+            var unchanged = true
+            for (i in 0 until n) {
+                val item = items[i]
+                if (cachedItemIgnored[i] != item.ignore || cachedItemTags[i] != item.tag) {
+                    unchanged = false
+                    break
+                }
+            }
+            if (unchanged) return cachedTags
+        }
+
+        if (cachedItemTags.size != n) {
+            cachedItemTags = arrayOfNulls(n)
+            cachedItemIgnored = BooleanArray(n)
+        }
+        val unique = LinkedHashSet<String>(n)
+        for (i in 0 until n) {
+            val item = items[i]
+            cachedItemTags[i] = item.tag
+            cachedItemIgnored[i] = item.ignore
             if (!item.ignore && item.tag.isNotEmpty()) {
                 unique.add(item.tag)
             }
         }
-        if (unique.size == cachedTagCount && cachedTags.isNotEmpty()) {
-            // Fast path when tags haven't changed; rebuild if selector switched tags.
-            val rebuilt = unique.joinToString("\n")
-            if (rebuilt == cachedTags) return cachedTags
-            cachedTags = rebuilt
-            return cachedTags
-        }
-        cachedTagCount = unique.size
         cachedTags = unique.joinToString("\n")
         return cachedTags
     }
