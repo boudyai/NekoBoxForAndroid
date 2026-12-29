@@ -31,6 +31,11 @@ import java.util.concurrent.ConcurrentHashMap
 
 class BaseService {
 
+    companion object {
+        // Bounded wake lock duration for VPN/proxy setup and reconnection only (never indefinite in idle).
+        const val CONNECT_WAKELOCK_TIMEOUT_MS = 30_000L
+    }
+
     enum class State(
         val canStop: Boolean = false,
         val started: Boolean = false,
@@ -255,10 +260,7 @@ class BaseService {
 
         suspend fun killProcesses() {
             data.proxy?.closeAsync()
-            wakeLock?.apply {
-                if (isHeld) release()
-                wakeLock = null
-            }
+            releaseWakeLock()
             withContext(Dispatchers.IO) {
                 DefaultNetworkListener.stop(this@Interface)
             }
@@ -311,40 +313,43 @@ class BaseService {
         var upstreamInterfaceName: String?
 
         suspend fun preInit() {
-            DefaultNetworkListener.start(this) {
-                SagerNet.connectivity.getLinkProperties(it)?.also { link ->
-                    SagerNet.underlyingNetwork = it
-                    DataStore.vpnService?.updateUnderlyingNetwork()
-                    //
-                    val oldName = upstreamInterfaceName
-                    if (oldName != link.interfaceName) {
-                        upstreamInterfaceName = link.interfaceName
-                    }
-                    if (oldName != null && upstreamInterfaceName != null && oldName != upstreamInterfaceName) {
-                        Logs.d("Network changed: $oldName -> $upstreamInterfaceName")
-                        if (DataStore.networkChangeResetConnections) {
-                            Libcore.resetAllConnections(true)
-                        }
-                    }
+            DefaultNetworkListener.start(this) { network ->
+                val prevNetwork = SagerNet.underlyingNetwork
+                SagerNet.underlyingNetwork = network
+                if (network != prevNetwork) {
+                    runCatching { DataStore.vpnService?.updateUnderlyingNetwork() }
+                        .onFailure { Logs.w(it) }
+                }
+                val link = network?.let {
+                    runCatching { SagerNet.connectivity.getLinkProperties(it) }.getOrNull()
+                }
+                val oldName = upstreamInterfaceName
+                val newName = link?.interfaceName
+                if (oldName != newName) {
+                    upstreamInterfaceName = newName
+                }
+                if (oldName != null && newName != null && oldName != newName) {
+                    Logs.d("Network changed: $oldName -> $newName")
                 }
             }
         }
 
         var wakeLock: PowerManager.WakeLock?
-        fun acquireWakeLock()
+        fun acquireWakeLock(timeoutMs: Long = CONNECT_WAKELOCK_TIMEOUT_MS)
+
+        fun releaseWakeLock() {
+            val wl = wakeLock
+            wakeLock = null
+            if (wl != null) {
+                runCatching {
+                    if (wl.isHeld) wl.release()
+                }
+            }
+        }
 
         suspend fun lateInit() {
-            wakeLock?.apply {
-                release()
-                wakeLock = null
-            }
-
-            if (DataStore.acquireWakeLock) {
-                acquireWakeLock()
-                data.notification?.postNotificationWakeLockStatus(true)
-            } else {
-                data.notification?.postNotificationWakeLockStatus(false)
-            }
+            releaseWakeLock()
+            data.notification?.postNotificationWakeLockStatus(false)
         }
 
         fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -402,6 +407,9 @@ class BaseService {
             data.changeState(State.Connecting)
             data.connectingJob = runOnMainDispatcher {
                 try {
+                    if (DataStore.acquireWakeLock) {
+                        acquireWakeLock(CONNECT_WAKELOCK_TIMEOUT_MS)
+                    }
                     Executable.killAll()    // clean up old processes
                     preInit()
                     proxy.init()
@@ -435,6 +443,7 @@ class BaseService {
                         false, "${getString(R.string.service_failed)}: ${exc.readableMessage}"
                     )
                 } finally {
+                    releaseWakeLock()
                     data.connectingJob = null
                 }
             }

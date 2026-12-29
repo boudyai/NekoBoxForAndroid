@@ -1,10 +1,10 @@
 package io.nekohasekai.sagernet.bg
 
 import android.Manifest
-import android.annotation.SuppressLint
 import android.app.Service
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.IpPrefix
 import android.net.ProxyInfo
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -15,7 +15,6 @@ import io.nekohasekai.sagernet.fmt.LOCALHOST
 import io.nekohasekai.sagernet.fmt.hysteria.HysteriaBean
 import io.nekohasekai.sagernet.ktx.*
 import io.nekohasekai.sagernet.ui.VpnRequestActivity
-import io.nekohasekai.sagernet.utils.Subnet
 import android.net.VpnService as BaseVpnService
 
 class VpnService : BaseVpnService(),
@@ -44,10 +43,13 @@ class VpnService : BaseVpnService(),
 
     override var wakeLock: PowerManager.WakeLock? = null
 
-    @SuppressLint("WakelockTimeout")
-    override fun acquireWakeLock() {
+    override fun acquireWakeLock(timeoutMs: Long) {
+        releaseWakeLock()
         wakeLock = SagerNet.power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "sagernet:vpn")
-            .apply { acquire() }
+            .apply {
+                setReferenceCounted(false)
+                acquire(timeoutMs)
+            }
     }
 
     @Suppress("EXPERIMENTAL_API_USAGE")
@@ -68,7 +70,9 @@ class VpnService : BaseVpnService(),
         ServiceNotification(this, profileName, "service-vpn")
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (DataStore.serviceMode == Key.MODE_VPN) {
+        val alwaysOn = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && isAlwaysOn
+        val isVpnSystemStart = intent?.action == SERVICE_INTERFACE
+        if (DataStore.serviceMode == Key.MODE_VPN || alwaysOn || isVpnSystemStart) {
             if (prepare(this) != null) {
                 if (data.notification == null) {
                     runCatching { data.notification = createNotification("") }
@@ -80,7 +84,10 @@ class VpnService : BaseVpnService(),
                         ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     )
                 }
-            } else return super<BaseService.Interface>.onStartCommand(intent, flags, startId)
+            } else {
+                val result = super<BaseService.Interface>.onStartCommand(intent, flags, startId)
+                return if (alwaysOn) Service.START_STICKY else result
+            }
         } else if (data.notification == null) {
             runCatching { data.notification = createNotification("") }
         }
@@ -94,112 +101,175 @@ class VpnService : BaseVpnService(),
     }
 
     fun startVpn(tunOptionsJson: String, tunPlatformOptionsJson: String): Int {
-//        Logs.d(tunOptionsJson)
-//        Logs.d(tunPlatformOptionsJson)
-//        val tunOptions = JSONObject(tunOptionsJson)
-
-        // address & route & MTU ...... use NB4A GUI config
-        val builder = Builder().setConfigureIntent(SagerNet.configureIntent(this))
-            .setSession(getString(R.string.app_name))
-            .setMtu(DataStore.mtu)
+        val tunOptions = VpnTunConfig.parseTunOptions(tunOptionsJson, DataStore.mtu)
         val ipv6Mode = DataStore.ipv6Mode
+        val alwaysOn = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && isAlwaysOn
+        val lockdown = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && isLockdownEnabled
+        val runningInProfile = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            runCatching { SagerNet.user.isProfile }.getOrDefault(false)
+        val hasSecondaryProfiles = Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM &&
+            runCatching { SagerNet.user.userProfiles.size > 1 }.getOrDefault(false)
 
-        // address
-        builder.addAddress(PRIVATE_VLAN4_CLIENT, 30)
-        // Always attach a local IPv6 address + sinkhole route even when IPv6Mode.DISABLE
-        // so IPv6 traffic on dual-stack networks cannot leak outside the VPN tunnel.
-        builder.addAddress(PRIVATE_VLAN6_CLIENT, 126)
-        builder.addDnsServer(PRIVATE_VLAN4_ROUTER)
-        if (ipv6Mode != IPv6Mode.DISABLE) {
-            builder.addDnsServer(PRIVATE_VLAN6_ROUTER)
+        if (alwaysOn || lockdown || runningInProfile || hasSecondaryProfiles) {
+            Logs.d(
+                "VPN start context: alwaysOn=$alwaysOn, lockdown=$lockdown, " +
+                    "inProfile=$runningInProfile, multiProfile=$hasSecondaryProfiles"
+            )
         }
 
-        // route
-        if (DataStore.bypassLan) {
-            resources.getStringArray(R.array.bypass_private_route).forEach {
-                val subnet = Subnet.fromString(it)!!
-                builder.addRoute(subnet.address.hostAddress!!, subnet.prefixSize)
+        val legacyBypassRoutes =
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU && DataStore.bypassLan && !lockdown) {
+                resources.getStringArray(R.array.bypass_private_route).toList()
+            } else {
+                emptyList()
             }
-            builder.addRoute(PRIVATE_VLAN4_ROUTER, 32)
-            builder.addRoute(FAKEDNS_VLAN4_CLIENT, 15)
-            // https://issuetracker.google.com/issues/149636790
-            builder.addRoute("2000::", 3)
-        } else {
-            builder.addRoute("0.0.0.0", 0)
-            builder.addRoute("::", 0)
+
+        val routePlan = VpnTunConfig.planRoutes(
+            tunOptions = tunOptions,
+            apiLevel = Build.VERSION.SDK_INT,
+            bypassLan = DataStore.bypassLan,
+            ipv6Mode = ipv6Mode,
+            isLockdownEnabled = lockdown,
+            legacyBypassPrivateRoutes = legacyBypassRoutes,
+        )
+
+        val builder = Builder()
+            .setConfigureIntent(SagerNet.configureIntent(this))
+            .setSession(getString(R.string.app_name))
+            .setMtu(routePlan.mtu)
+
+        // Addresses (parsed from tunOptionsJson as the single source of truth)
+        for (addr in routePlan.addresses) {
+            builder.addAddress(addr.address, addr.prefixLength)
+        }
+
+        // DNS servers
+        for (dns in routePlan.dnsServers) {
+            builder.addDnsServer(dns)
+        }
+
+        // Include routes
+        for (route in routePlan.includeRoutes) {
+            builder.addRoute(route.address, route.prefixLength)
+        }
+
+        // Exclude routes on API 33+ (replaces legacy 155-entry static CIDR complement)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            for (exclude in routePlan.excludeRoutes) {
+                val inet = TunPrefix.parseNumericInetAddress(exclude.address) ?: continue
+                builder.excludeRoute(IpPrefix(inet, exclude.prefixLength))
+            }
         }
 
         updateUnderlyingNetwork(builder)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) builder.setMetered(metered)
 
-        // app route
-        val packageName = packageName
+        // Per-app routing
+        val selfPackage = packageName
         val proxyApps = DataStore.proxyApps
         var bypass = DataStore.bypass
-        val workaroundSYSTEM = false /* DataStore.tunImplementation == TunImplementation.SYSTEM */
-        val needBypassRootUid = workaroundSYSTEM || data.proxy!!.config.trafficMap.values.any {
-            it[0].hysteriaBean?.protocol == HysteriaBean.PROTOCOL_FAKETCP
-        }
+        val needBypassRootUid = data.proxy?.config?.trafficMap?.values?.any {
+            it.firstOrNull()?.hysteriaBean?.protocol == HysteriaBean.PROTOCOL_FAKETCP
+        } == true
 
-        if (proxyApps || needBypassRootUid) {
+        val customIncludePackages = tunOptions.includePackages
+        val customExcludePackages = tunOptions.excludePackages
+
+        if (proxyApps || needBypassRootUid || customIncludePackages.isNotEmpty() || customExcludePackages.isNotEmpty()) {
             val individual = mutableSetOf<String>()
             val allApps by lazy {
-                packageManager.getInstalledPackages(PackageManager.GET_PERMISSIONS).filter {
-                    when (it.packageName) {
-                        packageName -> false
-                        "android" -> true
-                        else -> it.requestedPermissions?.contains(Manifest.permission.INTERNET) == true
-                    }
-                }.map {
-                    it.packageName
+                runCatching {
+                    packageManager.getInstalledPackages(PackageManager.GET_PERMISSIONS).filter {
+                        when (it.packageName) {
+                            selfPackage -> false
+                            "android" -> true
+                            else -> it.requestedPermissions?.contains(Manifest.permission.INTERNET) == true
+                        }
+                    }.map { it.packageName }
+                }.getOrElse {
+                    Logs.w(it)
+                    emptyList()
                 }
             }
-            if (proxyApps) {
-                individual.addAll(DataStore.individual.split('\n').filter { it.isNotBlank() })
-                if (bypass && needBypassRootUid) {
-                    val individualNew = allApps.toMutableList()
-                    individualNew.removeAll(individual)
-                    individual.clear()
-                    individual.addAll(individualNew)
+
+            when {
+                proxyApps -> {
+                    individual.addAll(DataStore.individual.split('\n').map { it.trim() }.filter { it.isNotEmpty() })
+                    if (bypass && needBypassRootUid) {
+                        val individualNew = allApps.toMutableList()
+                        individualNew.removeAll(individual)
+                        individual.clear()
+                        individual.addAll(individualNew)
+                        bypass = false
+                    }
+                }
+
+                needBypassRootUid -> {
+                    individual.addAll(allApps)
                     bypass = false
                 }
-            } else {
-                individual.addAll(allApps)
-                bypass = false
-            }
 
-            val added = mutableListOf<String>()
+                customIncludePackages.isNotEmpty() -> {
+                    individual.addAll(customIncludePackages)
+                    bypass = false
+                }
 
-            individual.apply {
-                // Allow Matsuri itself using VPN.
-                remove(packageName)
-                if (!bypass) add(packageName)
-            }.forEach {
-                try {
-                    if (bypass) {
-                        builder.addDisallowedApplication(it)
-                    } else {
-                        builder.addAllowedApplication(it)
-                    }
-                    added.add(it)
-                } catch (ex: PackageManager.NameNotFoundException) {
-                    Logs.w(ex)
+                else -> {
+                    individual.addAll(customExcludePackages)
+                    bypass = true
                 }
             }
 
-            if (bypass) {
-                Logs.d("Add bypass: ${added.joinToString(", ")}")
+            if (lockdown && bypass) {
+                Logs.w("Lockdown VPN is enabled; skipping per-app bypass list to avoid blocking apps")
             } else {
-                Logs.d("Add allow: ${added.joinToString(", ")}")
+                if (hasSecondaryProfiles && !runningInProfile && !bypass) {
+                    Logs.d("Allow-list VPN active on multi-profile device; Private Space apps remain isolated to their profile")
+                }
+
+                val added = mutableListOf<String>()
+                individual.apply {
+                    // Keep NekoBox itself routed through VPN when in allow-list mode; never disallow self.
+                    remove(selfPackage)
+                    if (!bypass) add(selfPackage)
+                }.forEach { pkg ->
+                    try {
+                        if (bypass) {
+                            builder.addDisallowedApplication(pkg)
+                        } else {
+                            builder.addAllowedApplication(pkg)
+                        }
+                        added.add(pkg)
+                    } catch (ex: PackageManager.NameNotFoundException) {
+                        Logs.w(ex)
+                    }
+                }
+
+                if (bypass) {
+                    Logs.d("Add bypass: ${added.joinToString(", ")}")
+                } else {
+                    Logs.d("Add allow: ${added.joinToString(", ")}")
+                }
             }
         }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && DataStore.appendHttpProxy) {
-            builder.setHttpProxy(ProxyInfo.buildDirectProxy(LOCALHOST, DataStore.mixedPort))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val platformHttpProxy = VpnTunConfig.parsePlatformHttpProxy(tunPlatformOptionsJson)
+            if (platformHttpProxy != null) {
+                builder.setHttpProxy(
+                    ProxyInfo.buildDirectProxy(
+                        platformHttpProxy.server,
+                        platformHttpProxy.serverPort,
+                        platformHttpProxy.bypassDomains
+                    )
+                )
+            } else if (DataStore.appendHttpProxy) {
+                builder.setHttpProxy(ProxyInfo.buildDirectProxy(LOCALHOST, DataStore.mixedPort))
+            }
+
+            metered = DataStore.meteredNetwork
+            builder.setMetered(metered)
         }
 
-        metered = DataStore.meteredNetwork
-        if (Build.VERSION.SDK_INT >= 29) builder.setMetered(metered)
         conn = builder.establish() ?: throw NullConnectionException()
 
         return conn!!.fd
@@ -207,9 +277,14 @@ class VpnService : BaseVpnService(),
 
     fun updateUnderlyingNetwork(builder: Builder? = null) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
-            SagerNet.underlyingNetwork?.let {
-                builder?.setUnderlyingNetworks(arrayOf(SagerNet.underlyingNetwork))
-                    ?: setUnderlyingNetworks(arrayOf(SagerNet.underlyingNetwork))
+            val network = SagerNet.underlyingNetwork
+            val networks = network?.let { arrayOf(it) }
+            if (builder != null) {
+                if (networks != null) {
+                    builder.setUnderlyingNetworks(networks)
+                }
+            } else {
+                setUnderlyingNetworks(networks)
             }
         }
     }
@@ -217,6 +292,7 @@ class VpnService : BaseVpnService(),
     override fun onRevoke() = stopRunner()
 
     override fun onDestroy() {
+        releaseWakeLock()
         DataStore.vpnService = null
         super.onDestroy()
         data.binder.close()

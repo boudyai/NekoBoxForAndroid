@@ -1,6 +1,5 @@
 package io.nekohasekai.sagernet.bg
 
-import android.annotation.SuppressLint
 import android.app.Service
 import android.content.Intent
 import android.os.PowerManager
@@ -15,10 +14,13 @@ class ProxyService : Service(), BaseService.Interface {
     override var wakeLock: PowerManager.WakeLock? = null
     override var upstreamInterfaceName: String? = null
 
-    @SuppressLint("WakelockTimeout")
-    override fun acquireWakeLock() {
+    override fun acquireWakeLock(timeoutMs: Long) {
+        releaseWakeLock()
         wakeLock = SagerNet.power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "sagernet:proxy")
-            .apply { acquire() }
+            .apply {
+                setReferenceCounted(false)
+                acquire(timeoutMs)
+            }
     }
 
     override fun onBind(intent: Intent) = super.onBind(intent)
@@ -26,6 +28,7 @@ class ProxyService : Service(), BaseService.Interface {
         super<BaseService.Interface>.onStartCommand(intent, flags, startId)
 
     override fun onDestroy() {
+        releaseWakeLock()
         super.onDestroy()
         data.binder.close()
     }
