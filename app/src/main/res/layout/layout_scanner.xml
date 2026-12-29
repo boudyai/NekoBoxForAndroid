@@ -24,5 +24,11 @@
         android:layout_height="wrap_content"
         android:layout_gravity="center"
         android:layout_marginTop="@dimen/zxl_flashlight_margin_top"
+        android:clickable="true"
+        android:contentDescription="@string/scanner_flashlight"
+        android:focusable="true"
+        android:minWidth="48dp"
+        android:minHeight="48dp"
+        android:scaleType="centerInside"
         android:src="@drawable/zxl_flashlight_selector" />
 </FrameLayout>
