@@ -30,6 +30,7 @@ public abstract class StandardV2RayBean extends AbstractBean {
     public String alpn;
 
     public String utlsFingerprint;
+    public transient boolean utlsFingerprintImplicit;
 
     public Boolean allowInsecure;
 
@@ -68,6 +69,7 @@ public abstract class StandardV2RayBean extends AbstractBean {
     // --------------------------------------- //
 
     public Integer packetEncoding; // 1:packet 2:xudp
+    public transient boolean packetEncodingImplicit;
 
     @Override
     public void initializeDefaultValues() {
@@ -273,6 +275,40 @@ public abstract class StandardV2RayBean extends AbstractBean {
         if (version >= 5 && "xhttp".equals(type)) {
             xhttpMode = input.readString();
             xhttpExtra = input.readString();
+        }
+    }
+
+    @Override
+    public void applyFeatureSettings(AbstractBean other) {
+        super.applyFeatureSettings(other);
+        if (!(other instanceof StandardV2RayBean)) return;
+        StandardV2RayBean bean = (StandardV2RayBean) other;
+        if (Boolean.TRUE.equals(allowInsecure)) {
+            bean.allowInsecure = true;
+        }
+        if (JavaUtil.isNotBlank(utlsFingerprint)
+                && (JavaUtil.isNullOrBlank(bean.utlsFingerprint) || bean.utlsFingerprintImplicit)) {
+            bean.utlsFingerprint = utlsFingerprint;
+            bean.utlsFingerprintImplicit = false;
+        }
+        if (packetEncoding != null && packetEncoding != 0
+                && (bean.packetEncoding == null || bean.packetEncoding == 0 || bean.packetEncodingImplicit)) {
+            bean.packetEncoding = packetEncoding;
+            bean.packetEncodingImplicit = false;
+        }
+        if (Boolean.TRUE.equals(enableECH)) {
+            if (!Boolean.TRUE.equals(bean.enableECH)) {
+                bean.enableECH = true;
+            }
+            if (JavaUtil.isNotBlank(echConfig) && JavaUtil.isNullOrBlank(bean.echConfig)) {
+                bean.echConfig = echConfig;
+            }
+        }
+        if (Boolean.TRUE.equals(enableMux) && !Boolean.TRUE.equals(bean.enableMux)) {
+            bean.enableMux = true;
+            if (muxPadding != null) bean.muxPadding = muxPadding;
+            if (muxType != null) bean.muxType = muxType;
+            if (muxConcurrency != null) bean.muxConcurrency = muxConcurrency;
         }
     }
 

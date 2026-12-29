@@ -207,6 +207,7 @@ fun StandardV2RayBean.parseDuckSoft(url: HttpUrl) {
             }
             if (isReality && utlsFingerprint.isNullOrBlank()) {
                 utlsFingerprint = "chrome"
+                utlsFingerprintImplicit = true
             }
         }
     }
@@ -283,6 +284,7 @@ fun StandardV2RayBean.parseDuckSoft(url: HttpUrl) {
 
     url.queryParameter("fp")?.takeIf { it.isNotBlank() }?.let {
         utlsFingerprint = it
+        utlsFingerprintImplicit = false
     }
 }
 
