@@ -541,7 +541,14 @@ object XrayJsonParser {
                 reality?.str("serverName")?.let { sni = it }
                 reality?.str("publicKey")?.let { realityPubKey = it }
                 reality?.str("shortId")?.let { realityShortId = it }
-                utlsFingerprint = reality?.str("fingerprint")?.takeIf { it.isNotBlank() } ?: "chrome"
+                val explicitFp = reality?.str("fingerprint")?.takeIf { it.isNotBlank() }
+                if (explicitFp != null) {
+                    utlsFingerprint = explicitFp
+                    utlsFingerprintImplicit = false
+                } else {
+                    utlsFingerprint = "chrome"
+                    utlsFingerprintImplicit = true
+                }
             }
 
             "none" -> {

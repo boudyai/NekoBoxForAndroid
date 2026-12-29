@@ -50,6 +50,16 @@ public class ShadowsocksBean extends AbstractBean {
         sUoT = input.readBoolean();
     }
 
+    @Override
+    public void applyFeatureSettings(AbstractBean other) {
+        super.applyFeatureSettings(other);
+        if (!(other instanceof ShadowsocksBean)) return;
+        ShadowsocksBean bean = (ShadowsocksBean) other;
+        if (Boolean.TRUE.equals(sUoT)) {
+            bean.sUoT = true;
+        }
+    }
+
     @NotNull
     @Override
     public ShadowsocksBean clone() {

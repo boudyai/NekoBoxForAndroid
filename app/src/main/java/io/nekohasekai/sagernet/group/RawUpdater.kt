@@ -20,13 +20,11 @@ import libcore.Libcore
 import moe.matsuri.nb4a.Protocols
 import moe.matsuri.nb4a.proxy.anytls.AnyTLSBean
 import moe.matsuri.nb4a.utils.Util
-import org.ini4j.Ini
 import org.yaml.snakeyaml.LoaderOptions
 import org.yaml.snakeyaml.Yaml
 import org.yaml.snakeyaml.constructor.SafeConstructor
 import org.yaml.snakeyaml.error.YAMLException
 import org.yaml.snakeyaml.nodes.Tag
-import java.io.StringReader
 import androidx.core.net.toUri
 
 @Suppress("EXPERIMENTAL_API_USAGE")
@@ -241,9 +239,7 @@ object RawUpdater : GroupUpdater() {
             if (toReplace.contains(name)) {
                 val entity = toReplace[name]!!
                 val existsBean = entity.requireBean()
-                // Preserve custom override settings when updating subscription
-                bean.customOutboundJson = existsBean.customOutboundJson
-                bean.customConfigJson = existsBean.customConfigJson
+                preserveUserOverrides(existsBean, bean)
                 when {
                     existsBean != bean -> {
                         changed++
@@ -536,6 +532,7 @@ object RawUpdater : GroupUpdater() {
                         "vless" -> VMessBean().apply {
                             alterId = -1 // make it VLESS
                             packetEncoding = 2 // clash meta default XUDP
+                            packetEncodingImplicit = true
                         }
 
                         "trojan" -> TrojanBean().apply {
@@ -577,6 +574,7 @@ object RawUpdater : GroupUpdater() {
                                     "xudp" -> 2
                                     else -> 0
                                 }
+                                bean.packetEncodingImplicit = false
                             }
 
                             "tls" -> if (bean is VMessBean) {
@@ -887,8 +885,13 @@ object RawUpdater : GroupUpdater() {
                 }
                 // 2. globalClientFingerprint
                 if (!it.realityPubKey.isNullOrBlank() && it.utlsFingerprint.isNullOrBlank()) {
-                    it.utlsFingerprint = globalClientFingerprint
-                    if (it.utlsFingerprint.isNullOrBlank()) it.utlsFingerprint = "chrome"
+                    if (globalClientFingerprint.isNotBlank()) {
+                        it.utlsFingerprint = globalClientFingerprint
+                        it.utlsFingerprintImplicit = false
+                    } else {
+                        it.utlsFingerprint = "chrome"
+                        it.utlsFingerprintImplicit = true
+                    }
                 }
             }
         }
@@ -902,20 +905,72 @@ object RawUpdater : GroupUpdater() {
         }
     }
 
+    internal fun preserveUserOverrides(existsBean: AbstractBean, newBean: AbstractBean) {
+        existsBean.applyFeatureSettings(newBean)
+    }
+
+    internal fun applySubscriptionOverrides(
+        existing: List<AbstractBean>,
+        incoming: List<AbstractBean>,
+    ): List<AbstractBean> {
+        val existsByName = existing.associateBy { it.displayName() }
+        for (bean in incoming) {
+            existsByName[bean.displayName()]?.let { existsBean ->
+                preserveUserOverrides(existsBean, bean)
+            }
+        }
+        return incoming
+    }
+
+    private fun parseIniSections(conf: String): Map<String, List<Map<String, List<String>>>> {
+        val sections = LinkedHashMap<String, MutableList<MutableMap<String, MutableList<String>>>>()
+        var current: MutableMap<String, MutableList<String>>? = null
+        for (rawLine in conf.removePrefix("\uFEFF").lineSequence()) {
+            val line = rawLine.trim()
+            if (line.isEmpty() || line.startsWith("#") || line.startsWith(";")) continue
+            if (line.startsWith("[")) {
+                val end = line.indexOf(']')
+                if (end > 1) {
+                    val sectionName = line.substring(1, end).trim()
+                    val sectionMap = LinkedHashMap<String, MutableList<String>>()
+                    sections.getOrPut(sectionName) { mutableListOf() }.add(sectionMap)
+                    current = sectionMap
+                }
+                continue
+            }
+            val eq = line.indexOf('=')
+            if (eq <= 0 || current == null) continue
+            val key = line.substring(0, eq).trim()
+            var value = line.substring(eq + 1)
+            val commentIdx = value.indexOfAny(charArrayOf('#', ';'))
+            if (commentIdx >= 0) {
+                value = value.substring(0, commentIdx)
+            }
+            value = value.trim()
+            if (key.isNotEmpty() && value.isNotEmpty()) {
+                current.getOrPut(key) { mutableListOf() }.add(value)
+            }
+        }
+        return sections
+    }
+
     fun parseWireGuard(conf: String): List<WireGuardBean> {
-        val ini = Ini(StringReader(conf))
-        val iface = ini["Interface"] ?: error("Missing 'Interface' selection")
+        val ini = parseIniSections(conf)
+        val iface = ini["Interface"]?.lastOrNull() ?: error("Missing 'Interface' selection")
         val bean = WireGuardBean().applyDefaultValues()
-        val localAddresses = iface.getAll("Address")
+        val localAddresses = iface["Address"]
+            ?.flatMap { it.split(",") }
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
         if (localAddresses.isNullOrEmpty()) error("Empty address in 'Interface' selection")
-        bean.localAddress = localAddresses.flatMap { it.split(",") }.joinToString("\n")
-        bean.privateKey = iface["PrivateKey"]
-        iface["MTU"]?.toIntOrNull()?.let { bean.mtu = it }
-        val peers = ini.getAll("Peer")
+        bean.localAddress = localAddresses.joinToString("\n")
+        bean.privateKey = iface["PrivateKey"]?.lastOrNull()
+        iface["MTU"]?.lastOrNull()?.toIntOrNull()?.let { bean.mtu = it }
+        val peers = ini["Peer"]
         if (peers.isNullOrEmpty()) error("Missing 'Peer' selections")
         val beans = mutableListOf<WireGuardBean>()
         for (peer in peers) {
-            val endpoint = peer["Endpoint"]
+            val endpoint = peer["Endpoint"]?.lastOrNull()
             if (endpoint.isNullOrBlank() || !endpoint.contains(":")) {
                 continue
             }
@@ -923,8 +978,8 @@ object RawUpdater : GroupUpdater() {
             val peerBean = bean.clone()
             peerBean.serverAddress = endpoint.substringBeforeLast(":")
             peerBean.serverPort = endpoint.substringAfterLast(":").toIntOrNull() ?: continue
-            peerBean.peerPublicKey = peer["PublicKey"] ?: continue
-            peerBean.peerPreSharedKey = peer["PresharedKey"]
+            peerBean.peerPublicKey = peer["PublicKey"]?.lastOrNull() ?: continue
+            peerBean.peerPreSharedKey = peer["PresharedKey"]?.lastOrNull()
             beans.add(peerBean.applyDefaultValues())
         }
         if (beans.isEmpty()) error("Empty available peer list")

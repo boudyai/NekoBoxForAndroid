@@ -151,6 +151,35 @@ public class HysteriaBean extends AbstractBean {
     }
 
     @Override
+    public void applyFeatureSettings(AbstractBean other) {
+        super.applyFeatureSettings(other);
+        if (!(other instanceof HysteriaBean)) return;
+        HysteriaBean bean = (HysteriaBean) other;
+        int selfDefaultUpload = Integer.valueOf(1).equals(protocolVersion) ? 10 : 0;
+        int selfDefaultDownload = Integer.valueOf(1).equals(protocolVersion) ? 50 : 0;
+        int otherDefaultUpload = Integer.valueOf(1).equals(bean.protocolVersion) ? 10 : 0;
+        int otherDefaultDownload = Integer.valueOf(1).equals(bean.protocolVersion) ? 50 : 0;
+        if (uploadMbps != null && uploadMbps != selfDefaultUpload
+                && (bean.uploadMbps == null || bean.uploadMbps == otherDefaultUpload)) {
+            bean.uploadMbps = uploadMbps;
+        }
+        if (downloadMbps != null && downloadMbps != selfDefaultDownload
+                && (bean.downloadMbps == null || bean.downloadMbps == otherDefaultDownload)) {
+            bean.downloadMbps = downloadMbps;
+        }
+        if (Boolean.TRUE.equals(allowInsecure)) {
+            bean.allowInsecure = true;
+        }
+        if (Boolean.TRUE.equals(disableMtuDiscovery)) {
+            bean.disableMtuDiscovery = true;
+        }
+        if (hopInterval != null && hopInterval != 10
+                && (bean.hopInterval == null || bean.hopInterval == 10)) {
+            bean.hopInterval = hopInterval;
+        }
+    }
+
+    @Override
     public String displayAddress() {
         return NetsKt.wrapIPV6Host(serverAddress) + ":" + serverPorts;
     }

@@ -99,6 +99,19 @@ public class TuicBean extends AbstractBean {
     }
 
     @Override
+    public void applyFeatureSettings(AbstractBean other) {
+        super.applyFeatureSettings(other);
+        if (!(other instanceof TuicBean)) return;
+        TuicBean bean = (TuicBean) other;
+        if (Boolean.TRUE.equals(allowInsecure)) {
+            bean.allowInsecure = true;
+        }
+        if (Boolean.TRUE.equals(reduceRTT)) {
+            bean.reduceRTT = true;
+        }
+    }
+
+    @Override
     public boolean canTCPing() {
         return false;
     }

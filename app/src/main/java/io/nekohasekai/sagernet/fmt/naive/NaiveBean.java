@@ -75,6 +75,16 @@ public class NaiveBean extends AbstractBean {
         }
     }
 
+    @Override
+    public void applyFeatureSettings(AbstractBean other) {
+        super.applyFeatureSettings(other);
+        if (!(other instanceof NaiveBean)) return;
+        NaiveBean bean = (NaiveBean) other;
+        if (Boolean.TRUE.equals(sUoT)) {
+            bean.sUoT = true;
+        }
+    }
+
     @NotNull
     @Override
     public NaiveBean clone() {
