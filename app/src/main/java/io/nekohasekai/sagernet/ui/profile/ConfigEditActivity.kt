@@ -2,11 +2,12 @@ package io.nekohasekai.sagernet.ui.profile
 
 import android.annotation.SuppressLint
 import android.content.DialogInterface
+import android.content.res.ColorStateList
 import android.os.Bundle
 import android.view.Menu
 import android.view.MenuItem
 import android.view.ViewGroup.MarginLayoutParams
-import android.widget.LinearLayout
+import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AlertDialog
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -31,9 +32,28 @@ import org.json.JSONObject
 
 class ConfigEditActivity : ThemedActivity() {
 
+    companion object {
+        private const val STATE_DIRTY = "dirty"
+        private const val TAG_UNSAVED_CHANGES = "unsaved_changes"
+    }
+
     var dirty = false
     var key = Key.SERVER_CONFIG
     var useConfigStore = false
+    private var restoringInstanceState = false
+
+    private val unsavedChangesBackCallback = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() {
+            showUnsavedChangesDialog()
+        }
+    }
+
+    private fun showUnsavedChangesDialog() {
+        if (supportFragmentManager.findFragmentByTag(TAG_UNSAVED_CHANGES) == null) {
+            UnsavedChangesDialogFragment().apply { key() }
+                .show(supportFragmentManager, TAG_UNSAVED_CHANGES)
+        }
+    }
 
     class UnsavedChangesDialogFragment : AlertDialogFragment<Empty, Empty>() {
         override fun AlertDialog.Builder.prepare(listener: DialogInterface.OnClickListener) {
@@ -53,11 +73,14 @@ class ConfigEditActivity : ThemedActivity() {
     @SuppressLint("InlinedApi")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        onBackPressedDispatcher.addCallback(this, unsavedChangesBackCallback)
 
         intent?.extras?.apply {
             getString("key")?.let { key = it }
             getString("useConfigStore")?.let { useConfigStore = true }
         }
+        dirty = savedInstanceState?.getBoolean(STATE_DIRTY, false) ?: false
+        unsavedChangesBackCallback.isEnabled = dirty
 
         binding = LayoutEditConfigBinding.inflate(layoutInflater)
         setContentView(binding.root)
@@ -72,18 +95,22 @@ class ConfigEditActivity : ThemedActivity() {
         binding.editor.apply {
             language = JsonLanguage()
             setHorizontallyScrolling(true)
-            if (useConfigStore) {
-                setTextContent(DataStore.configurationStore.getString(key) ?: "")
-            } else {
-                setTextContent(DataStore.profileCacheStore.getString(key) ?: "")
+            if (savedInstanceState == null) {
+                if (useConfigStore) {
+                    setTextContent(DataStore.configurationStore.getString(key) ?: "")
+                } else {
+                    setTextContent(DataStore.profileCacheStore.getString(key) ?: "")
+                }
             }
             addTextChangedListener {
-                if (!dirty) {
+                if (!restoringInstanceState && !dirty) {
                     dirty = true
                     DataStore.dirty = true
+                    unsavedChangesBackCallback.isEnabled = true
                 }
             }
         }
+        binding.scroller.attachTo(binding.editor)
 
         binding.actionTab.setOnClickListener {
             try {
@@ -109,7 +136,16 @@ class ConfigEditActivity : ThemedActivity() {
             }
         }
 
-        val extendedKeyboard = findViewById<ExtendedKeyboard>(R.id.extended_keyboard)
+        val barBackgroundColor = getColorAttr(androidx.appcompat.R.attr.colorPrimary)
+        val barForegroundColor = ExtendedKeyboard.contrastingForegroundColor(barBackgroundColor)
+        val iconTint = ColorStateList.valueOf(barForegroundColor)
+        binding.keyboardContainer.setBackgroundColor(barBackgroundColor)
+        binding.actionTab.imageTintList = iconTint
+        binding.actionUndo.imageTintList = iconTint
+        binding.actionRedo.imageTintList = iconTint
+        binding.actionFormat.imageTintList = iconTint
+
+        val extendedKeyboard = binding.extendedKeyboard
         extendedKeyboard.setKeyListener { char ->
             try {
                 binding.editor.insert(char)
@@ -117,20 +153,19 @@ class ConfigEditActivity : ThemedActivity() {
             }
         }
         extendedKeyboard.setHasFixedSize(true)
-        extendedKeyboard.submitList("{},:_\"".map { it.toString() })
-        extendedKeyboard.setBackgroundColor(getColorAttr(R.attr.primaryOrTextPrimary))
+        extendedKeyboard.submitList(ExtendedKeyboard.DEFAULT_JSON_KEYS)
+        extendedKeyboard.setBackgroundColor(barBackgroundColor)
 
-        val keyboardContainer = findViewById<LinearLayout>(R.id.keyboard_container)
-        ViewCompat.setOnApplyWindowInsetsListener(keyboardContainer) { v, windowInsets ->
+        ViewCompat.setOnApplyWindowInsetsListener(binding.keyboardContainer) { v, windowInsets ->
             val imeInsets = windowInsets.getInsets(WindowInsetsCompat.Type.ime())
             val systemBarInsets = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars())
             val imeVisible = windowInsets.isVisible(WindowInsetsCompat.Type.ime())
             v.updateLayoutParams<MarginLayoutParams> {
                 // systemBar insets are applied to the bottom of the keyboard
-                if (imeVisible) {
-                    bottomMargin = imeInsets.bottom - systemBarInsets.bottom
+                bottomMargin = if (imeVisible) {
+                    (imeInsets.bottom - systemBarInsets.bottom).coerceAtLeast(0)
                 } else {
-                    bottomMargin = 0
+                    0
                 }
             }
 
@@ -138,6 +173,40 @@ class ConfigEditActivity : ThemedActivity() {
         }
 
         ViewCompat.setOnApplyWindowInsetsListener(binding.root, ListListener)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(STATE_DIRTY, dirty)
+    }
+
+    override fun onRestoreInstanceState(savedInstanceState: Bundle) {
+        restoringInstanceState = true
+        try {
+            super.onRestoreInstanceState(savedInstanceState)
+            val restoredText = binding.editor.text?.toString() ?: ""
+            val selStart = binding.editor.selectionStart
+            val selEnd = binding.editor.selectionEnd
+            binding.editor.setTextContent(restoredText)
+            if (selStart >= 0 && selEnd >= 0) {
+                val maxLen = binding.editor.text?.length ?: 0
+                binding.editor.setSelection(
+                    selStart.coerceIn(0, maxLen),
+                    selEnd.coerceIn(0, maxLen),
+                )
+            }
+        } finally {
+            restoringInstanceState = false
+        }
+        dirty = savedInstanceState.getBoolean(STATE_DIRTY, false)
+        unsavedChangesBackCallback.isEnabled = dirty
+    }
+
+    override fun onDestroy() {
+        if (::binding.isInitialized) {
+            binding.scroller.detach()
+        }
+        super.onDestroy()
     }
 
     fun formatText(): String? {
@@ -165,12 +234,11 @@ class ConfigEditActivity : ThemedActivity() {
         }
     }
 
-    override fun onBackPressed() {
-        if (dirty) UnsavedChangesDialogFragment().apply { key() }
-            .show(supportFragmentManager, null) else super.onBackPressed()
-    }
-
     override fun onSupportNavigateUp(): Boolean {
+        if (dirty) {
+            showUnsavedChangesDialog()
+            return true
+        }
         if (!super.onSupportNavigateUp()) finish()
         return true
     }

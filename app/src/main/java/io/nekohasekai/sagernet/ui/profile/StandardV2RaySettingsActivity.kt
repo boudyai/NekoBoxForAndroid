@@ -6,11 +6,13 @@ import androidx.preference.PreferenceCategory
 import androidx.preference.PreferenceFragmentCompat
 import io.nekohasekai.sagernet.Key
 import io.nekohasekai.sagernet.R
+import io.nekohasekai.sagernet.database.DataStore
 import io.nekohasekai.sagernet.database.preference.EditTextPreferenceModifiers
 import io.nekohasekai.sagernet.fmt.http.HttpBean
 import io.nekohasekai.sagernet.fmt.trojan.TrojanBean
 import io.nekohasekai.sagernet.fmt.v2ray.StandardV2RayBean
 import io.nekohasekai.sagernet.fmt.v2ray.VMessBean
+import io.nekohasekai.sagernet.ktx.applyDefaultValues
 import moe.matsuri.nb4a.proxy.PreferenceBinding
 import moe.matsuri.nb4a.proxy.PreferenceBindingManager
 import moe.matsuri.nb4a.proxy.Type
@@ -52,17 +54,46 @@ abstract class StandardV2RaySettingsActivity : ProfileSettingsActivity<StandardV
     private val muxType = pbm.add(PreferenceBinding(Type.TextToInt, "muxType"))
     private val muxConcurrency = pbm.add(PreferenceBinding(Type.TextToInt, "muxConcurrency"))
 
-    override fun StandardV2RayBean.init() {
-        if (this is TrojanBean) {
-            this@StandardV2RaySettingsActivity.uuid.fieldName = "password"
-            this@StandardV2RaySettingsActivity.password.disable = true
+    companion object {
+        internal fun applyBeanBindings(
+            bean: StandardV2RayBean,
+            uuidBinding: PreferenceBinding,
+            passwordBinding: PreferenceBinding,
+        ) {
+            if (bean is TrojanBean) {
+                uuidBinding.fieldName = "password"
+                passwordBinding.disable = true
+            } else {
+                uuidBinding.fieldName = "uuid"
+                passwordBinding.disable = false
+            }
         }
+    }
 
-        tmpBean = this // copy bean
+    private fun configureBeanBindings(bean: StandardV2RayBean) {
+        applyBeanBindings(bean, uuid, password)
+        tmpBean = bean
+    }
+
+    private fun resolveBean(): StandardV2RayBean {
+        tmpBean?.let { return it }
+        val bean = if (DataStore.editingId == 0L) {
+            createEntity().applyDefaultValues()
+        } else {
+            (proxyEntity?.requireBean() as? StandardV2RayBean)
+                ?: createEntity().applyDefaultValues()
+        }
+        configureBeanBindings(bean)
+        return bean
+    }
+
+    override fun StandardV2RayBean.init() {
+        configureBeanBindings(this)
         pbm.writeToCacheAll(this)
     }
 
     override fun StandardV2RayBean.serialize() {
+        configureBeanBindings(this)
         pbm.fromCacheAll(this)
     }
 
@@ -84,9 +115,10 @@ abstract class StandardV2RaySettingsActivity : ProfileSettingsActivity<StandardV
 
 
         // vmess/vless/http/trojan
-        val isHttp = tmpBean is HttpBean
-        val isVmess = tmpBean is VMessBean && tmpBean?.isVLESS == false
-        val isVless = tmpBean?.isVLESS == true
+        val bean = resolveBean()
+        val isHttp = bean is HttpBean
+        val isVmess = bean is VMessBean && !bean.isVLESS
+        val isVless = bean.isVLESS
 
         serverPort.preference.apply {
             this as EditTextPreference
@@ -108,7 +140,7 @@ abstract class StandardV2RaySettingsActivity : ProfileSettingsActivity<StandardV
         username.preference.isVisible = isHttp
         password.preference.isVisible = isHttp
 
-        if (tmpBean is TrojanBean) {
+        if (bean is TrojanBean) {
             uuid.preference.title = resources.getString(R.string.password)
         }
 
