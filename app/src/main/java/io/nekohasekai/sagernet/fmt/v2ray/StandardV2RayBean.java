@@ -134,7 +134,8 @@ public abstract class StandardV2RayBean extends AbstractBean {
                 break;
             }
             case "http":
-            case "httpupgrade": {
+            case "httpupgrade":
+            case "xhttp": {
                 output.writeString(host);
                 output.writeString(path);
                 break;
@@ -191,7 +192,8 @@ public abstract class StandardV2RayBean extends AbstractBean {
                 break;
             }
             case "http":
-            case "httpupgrade": {
+            case "httpupgrade":
+            case "xhttp": {
                 host = input.readString();
                 path = input.readString();
                 break;

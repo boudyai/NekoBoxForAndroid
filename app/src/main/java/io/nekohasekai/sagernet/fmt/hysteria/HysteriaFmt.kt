@@ -84,14 +84,11 @@ fun parseHysteria2(url: String): HysteriaBean {
             sni = it
         }
         link.queryParameter("insecure")?.also {
-            allowInsecure = it == "1" || it == "true"
+            allowInsecure = it == "1" || it.equals("true", ignoreCase = true)
         }
-//        link.queryParameter("upmbps")?.also {
-//            uploadMbps = it.toIntOrNull() ?: uploadMbps
-//        }
-//        link.queryParameter("downmbps")?.also {
-//            downloadMbps = it.toIntOrNull() ?: downloadMbps
-//        }
+        link.queryParameter("alpn")?.takeIf { it.isNotBlank() }?.also {
+            alpn = it.replace(",", "\n")
+        }
         link.queryParameter("obfs-password")?.also {
             obfuscation = it
         }
@@ -357,12 +354,15 @@ fun buildSingBoxOutboundHysteriaBean(bean: HysteriaBean): SingBoxOptions.SingBox
 }
 
 fun hopPortsToSingboxList(s: String): List<String> {
-    return s.split(",").mapNotNull {
-        val pRange = it.replace("-", ":")
-        if (pRange.split(":").size == 2) {
-            pRange
-        } else {
-            null
+    return s.split(",").mapNotNull { raw ->
+        val token = raw.trim()
+        if (token.isEmpty()) return@mapNotNull null
+        val pRange = token.replace("-", ":")
+        val parts = pRange.split(":")
+        when {
+            parts.size == 2 && parts[0].toIntOrNull() != null && parts[1].toIntOrNull() != null -> pRange
+            parts.size == 1 && parts[0].toIntOrNull() != null -> "${parts[0]}:${parts[0]}"
+            else -> null
         }
     }
 }

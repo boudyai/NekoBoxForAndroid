@@ -10,6 +10,11 @@ fun parseHttp(link: String): HttpBean {
     val httpUrl = link.toHttpUrlOrNull() ?: error("Invalid http(s) link: $link")
 
     if (httpUrl.encodedPath != "/") error("Not http proxy")
+    // Subscription URLs on root path often carry query tokens (e.g. https://sub.example.com/?token=xxx);
+    // HTTP proxy URIs only use the optional `sni` parameter.
+    if (httpUrl.queryParameterNames.any { !it.equals("sni", ignoreCase = true) }) {
+        error("Not http proxy")
+    }
 
     return HttpBean().apply {
         serverAddress = httpUrl.host

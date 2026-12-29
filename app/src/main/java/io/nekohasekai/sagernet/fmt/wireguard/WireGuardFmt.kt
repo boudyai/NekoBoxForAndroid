@@ -4,6 +4,94 @@ import android.util.Base64
 import moe.matsuri.nb4a.SingBoxOptions
 import moe.matsuri.nb4a.utils.Util
 import moe.matsuri.nb4a.utils.listByLineOrComma
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import java.net.URLDecoder
+import java.nio.charset.StandardCharsets
+
+private fun decodePercentPreservingPlus(raw: String): String {
+    return runCatching {
+        URLDecoder.decode(raw.replace("+", "%2B"), StandardCharsets.UTF_8.name())
+    }.getOrDefault(raw)
+}
+
+private fun parseRawQueryParamsPreservingPlus(encodedQuery: String?): Map<String, String> {
+    if (encodedQuery.isNullOrBlank()) return emptyMap()
+    val map = LinkedHashMap<String, String>()
+    for (pair in encodedQuery.split('&')) {
+        val eq = pair.indexOf('=')
+        if (eq <= 0) continue
+        val key = decodePercentPreservingPlus(pair.substring(0, eq)).lowercase()
+        val value = decodePercentPreservingPlus(pair.substring(eq + 1))
+        map[key] = value
+    }
+    return map
+}
+
+/**
+ * Parses `wireguard://` and `wg://` URIs used by v2rayN, Happ, Hiddify, and Shadowrocket:
+ * `wireguard://<privateKey>@<host>:<port>?address=10.0.0.2/32&publickey=<pub>&presharedkey=<psk>&mtu=1420&reserved=1,2,3#name`
+ *
+ * Splits raw userinfo before `@` and decodes query parameters without turning `+` into space so
+ * unencoded Base64 Curve25519 keys containing `+` and `/` parse intact.
+ */
+fun parseWireGuardUri(link: String): WireGuardBean {
+    val trimmed = link.trim()
+    val schemeEnd = trimmed.indexOf("://")
+    if (schemeEnd <= 0) error("Invalid WireGuard URI: $link")
+    val afterScheme = trimmed.substring(schemeEnd + 3)
+
+    // Isolate authority + optional userinfo before '?' or '#'
+    val queryOrFragIdx = afterScheme.indexOfFirst { it == '?' || it == '#' }
+    val beforeQuery = if (queryOrFragIdx >= 0) afterScheme.substring(0, queryOrFragIdx) else afterScheme
+    val restSuffix = if (queryOrFragIdx >= 0) afterScheme.substring(queryOrFragIdx) else ""
+
+    val atIdx = beforeQuery.lastIndexOf('@')
+    val rawUserInfo: String?
+    val hostPortAndPath: String
+    if (atIdx >= 0) {
+        rawUserInfo = decodePercentPreservingPlus(beforeQuery.substring(0, atIdx)).takeIf { it.isNotBlank() }
+        hostPortAndPath = beforeQuery.substring(atIdx + 1)
+    } else {
+        rawUserInfo = null
+        hostPortAndPath = beforeQuery
+    }
+
+    val url = ("https://$hostPortAndPath$restSuffix").toHttpUrlOrNull()
+        ?: error("Invalid WireGuard URI: $link")
+    val rawParams = parseRawQueryParamsPreservingPlus(url.encodedQuery)
+
+    val privateKeyVal = rawUserInfo
+        ?: rawParams["privatekey"]?.takeIf { it.isNotBlank() }
+        ?: rawParams["private_key"]?.takeIf { it.isNotBlank() }
+        ?: rawParams["secretkey"]?.takeIf { it.isNotBlank() }
+        ?: error("Missing WireGuard private key")
+
+    val publicKeyVal = rawParams["publickey"]?.takeIf { it.isNotBlank() }
+        ?: rawParams["public_key"]?.takeIf { it.isNotBlank() }
+        ?: rawParams["peerpublickey"]?.takeIf { it.isNotBlank() }
+        ?: error("Missing WireGuard public key")
+
+    val addresses = (rawParams["address"] ?: rawParams["ip"] ?: "")
+        .split(",")
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .joinToString("\n")
+
+    return WireGuardBean().apply {
+        serverAddress = url.host
+        serverPort = url.port
+        privateKey = privateKeyVal
+        peerPublicKey = publicKeyVal
+        peerPreSharedKey = rawParams["presharedkey"]
+            ?: rawParams["pre_shared_key"]
+            ?: rawParams["psk"]
+            ?: ""
+        localAddress = addresses
+        mtu = rawParams["mtu"]?.toIntOrNull() ?: 1420
+        reserved = rawParams["reserved"] ?: ""
+        name = url.fragment ?: ""
+    }
+}
 
 fun genReserved(anyStr: String): String {
     try {
@@ -48,10 +136,16 @@ fun parseReservedBytes(anyStr: String): List<Int>? {
     }.getOrNull()
 }
 
+fun normalizeWireGuardPrefix(addr: String): String {
+    val trimmed = addr.trim()
+    if (trimmed.isEmpty() || trimmed.contains("/")) return trimmed
+    return if (trimmed.contains(":")) "$trimmed/128" else "$trimmed/32"
+}
+
 fun buildSingBoxEndpointWireguardBean(bean: WireGuardBean): SingBoxOptions.Endpoint_WireGuardOptions {
     return SingBoxOptions.Endpoint_WireGuardOptions().apply {
         type = "wireguard"
-        address = (bean.localAddress ?: "").listByLineOrComma()
+        address = (bean.localAddress ?: "").listByLineOrComma().map(::normalizeWireGuardPrefix)
         private_key = bean.privateKey
         if (bean.mtu > 0) mtu = bean.mtu
         peers = listOf(SingBoxOptions.Endpoint_WireGuardPeer().apply {

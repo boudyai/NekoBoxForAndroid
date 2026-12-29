@@ -25,12 +25,15 @@ fun parseSOCKS(link: String): SOCKSBean {
         serverPort = url.port
         username = url.username
         password = url.password
-        // v2rayN fmt
+        // v2rayN fmt: base64(user:pass) in username when password is blank
         if (password.isNullOrBlank() && !username.isNullOrBlank()) {
             try {
                 val n = username.decodeBase64UrlSafe()
-                username = n.substringBefore(":")
-                password = n.substringAfter(":")
+                val colonIdx = n.indexOf(':')
+                if (colonIdx > 0) {
+                    username = n.substring(0, colonIdx)
+                    password = n.substring(colonIdx + 1)
+                }
             } catch (_: Exception) {
             }
         }

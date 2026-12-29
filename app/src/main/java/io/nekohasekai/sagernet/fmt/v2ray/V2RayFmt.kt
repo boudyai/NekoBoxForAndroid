@@ -14,21 +14,21 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.json.JSONObject
 
 data class VmessQRCode(
-    var v: String = "",
-    var ps: String = "",
-    var add: String = "",
-    var port: String = "",
-    var id: String = "",
-    var aid: String = "0",
-    var scy: String = "",
-    var net: String = "",
-    var type: String = "",
-    var host: String = "",
-    var path: String = "",
-    var tls: String = "",
-    var sni: String = "",
-    var alpn: String = "",
-    var fp: String = "",
+    var v: String? = "",
+    var ps: String? = "",
+    var add: String? = "",
+    var port: String? = "",
+    var id: String? = "",
+    var aid: String? = "0",
+    var scy: String? = "",
+    var net: String? = "",
+    var type: String? = "",
+    var host: String? = "",
+    var path: String? = "",
+    var tls: String? = "",
+    var sni: String? = "",
+    var alpn: String? = "",
+    var fp: String? = "",
 )
 
 fun StandardV2RayBean.isTLS(): Boolean {
@@ -58,10 +58,19 @@ fun parseV2Ray(link: String): StandardV2RayBean {
 
     // "std" format
 
-    val bean = VMessBean().apply { if (link.startsWith("vless://")) alterId = -1 }
-    val url = link.replace("vmess://", "https://").replace("vless://", "https://").toHttpUrl()
+    val isVless = link.startsWith("vless://", ignoreCase = true)
+    val bean = VMessBean().apply { if (isVless) alterId = -1 }
+    val url = link.replace("vmess://", "https://", ignoreCase = true)
+        .replace("vless://", "https://", ignoreCase = true)
+        .toHttpUrl()
 
-    if (url.password.isNotBlank()) {
+    val legacyAlterId = if (!isVless && url.password.contains('-')) {
+        url.password.substringAfterLast('-').toIntOrNull()
+    } else {
+        null
+    }
+
+    if (legacyAlterId != null) {
         // https://github.com/v2fly/v2fly-github-io/issues/26 (rarely use)
         bean.serverAddress = url.host
         bean.serverPort = url.port
@@ -69,7 +78,7 @@ fun parseV2Ray(link: String): StandardV2RayBean {
 
         var protocol = url.username
         bean.type = protocol
-        bean.alterId = url.password.substringAfterLast('-').toInt()
+        bean.alterId = legacyAlterId
         bean.uuid = url.password.substringBeforeLast('-')
 
         if (protocol.endsWith("+tls")) {
@@ -142,7 +151,7 @@ fun StandardV2RayBean.parseDuckSoft(url: HttpUrl) {
     name = url.fragment
 
     if (this is TrojanBean) {
-        password = url.username
+        password = if (url.password.isNotBlank()) "${url.username}:${url.password}" else url.username
     } else {
         uuid = url.username
     }
@@ -152,19 +161,27 @@ fun StandardV2RayBean.parseDuckSoft(url: HttpUrl) {
         path = url.pathSegments.joinToString("/")
     }
 
-    type = url.queryParameter("type") ?: "tcp"
-    if (type == "h2" || url.queryParameter("headerType") == "http") type = "http"
+    type = (url.queryParameter("type") ?: "tcp").lowercase()
+    when {
+        type == "raw" -> type = "tcp"
+        type == "h2" || url.queryParameter("headerType") == "http" -> type = "http"
+        type == "splithttp" -> type = "xhttp"
+    }
 
-    security = url.queryParameter("security")
+    security = url.queryParameter("security")?.lowercase()
     if (security.isNullOrBlank()) {
         security = if (this is TrojanBean) "tls" else "none"
     }
 
     when (security) {
-        "tls", "reality" -> {
+        "tls", "reality", "xtls" -> {
+            val isReality = security == "reality"
             security = "tls"
             url.queryParameter("allowInsecure")?.let {
-                allowInsecure = it == "1" || it == "true"
+                allowInsecure = it == "1" || it.equals("true", ignoreCase = true)
+            }
+            url.queryParameter("insecure")?.let {
+                if (it == "1" || it.equals("true", ignoreCase = true)) allowInsecure = true
             }
             url.queryParameter("sni")?.let {
                 sni = it
@@ -183,6 +200,13 @@ fun StandardV2RayBean.parseDuckSoft(url: HttpUrl) {
             }
             url.queryParameter("sid")?.let {
                 realityShortId = it
+            }
+            rawQueryParamPreservingPlus(url, "ech")?.takeIf { it.isNotBlank() }?.let {
+                enableECH = true
+                echConfig = it
+            }
+            if (isReality && utlsFingerprint.isNullOrBlank()) {
+                utlsFingerprint = "chrome"
             }
         }
     }
@@ -204,8 +228,8 @@ fun StandardV2RayBean.parseDuckSoft(url: HttpUrl) {
             url.queryParameter("path")?.let {
                 path = it
             }
-            url.queryParameter("ed")?.let { ed ->
-                wsMaxEarlyData = ed.toInt()
+            url.queryParameter("ed")?.toIntOrNull()?.let { ed ->
+                wsMaxEarlyData = ed
 
                 url.queryParameter("eh")?.let {
                     earlyDataHeaderName = it
@@ -214,12 +238,12 @@ fun StandardV2RayBean.parseDuckSoft(url: HttpUrl) {
         }
 
         "grpc" -> {
-            url.queryParameter("serviceName")?.let {
+            url.queryParameter("serviceName")?.takeIf { it.isNotBlank() }?.let {
                 path = it
             }
         }
 
-        "httpupgrade" -> {
+        "httpupgrade", "xhttp" -> {
             url.queryParameter("host")?.let {
                 host = it
             }
@@ -237,8 +261,8 @@ fun StandardV2RayBean.parseDuckSoft(url: HttpUrl) {
     }
 
     url.queryParameter("packetEncoding")?.let {
-        when (it) {
-            "packet" -> packetEncoding = 1
+        when (it.lowercase()) {
+            "packet", "packetaddr" -> packetEncoding = 1
             "xudp" -> packetEncoding = 2
         }
     }
@@ -249,7 +273,7 @@ fun StandardV2RayBean.parseDuckSoft(url: HttpUrl) {
         }
     }
 
-    url.queryParameter("fp")?.let {
+    url.queryParameter("fp")?.takeIf { it.isNotBlank() }?.let {
         utlsFingerprint = it
     }
 }
@@ -315,24 +339,24 @@ fun parseV2RayN(link: String): VMessBean {
     val bean = VMessBean()
     val vmessQRCode = Gson().fromJson(result, VmessQRCode::class.java)
 
-    // Although VmessQRCode fields are non null, looks like Gson may still create null fields
-    if (TextUtils.isEmpty(vmessQRCode.add)
-        || TextUtils.isEmpty(vmessQRCode.port)
-        || TextUtils.isEmpty(vmessQRCode.id)
-        || TextUtils.isEmpty(vmessQRCode.net)
-    ) {
+    // Although VmessQRCode fields are nullable, Gson may populate nulls on explicit JSON `null`
+    val add = vmessQRCode.add
+    val portStr = vmessQRCode.port
+    val id = vmessQRCode.id
+    val net = vmessQRCode.net
+    if (add.isNullOrEmpty() || portStr.isNullOrEmpty() || id.isNullOrEmpty() || net.isNullOrEmpty()) {
         throw Exception("invalid VmessQRCode")
     }
 
-    bean.name = vmessQRCode.ps
-    bean.serverAddress = vmessQRCode.add
-    bean.serverPort = vmessQRCode.port.toIntOrNull()
-    bean.encryption = vmessQRCode.scy
-    bean.uuid = vmessQRCode.id
-    bean.alterId = vmessQRCode.aid.toIntOrNull()
-    bean.type = vmessQRCode.net
-    bean.host = vmessQRCode.host
-    bean.path = vmessQRCode.path
+    bean.name = vmessQRCode.ps ?: ""
+    bean.serverAddress = add
+    bean.serverPort = portStr.trim().toIntOrNull()
+    bean.encryption = vmessQRCode.scy ?: ""
+    bean.uuid = id
+    bean.alterId = vmessQRCode.aid?.trim()?.toIntOrNull() ?: 0
+    bean.type = net.lowercase().let { if (it == "raw") "tcp" else it }
+    bean.host = vmessQRCode.host ?: ""
+    bean.path = vmessQRCode.path ?: ""
     val headerType = vmessQRCode.type
 
     when (bean.type) {
@@ -341,14 +365,18 @@ fun parseV2RayN(link: String): VMessBean {
                 bean.type = "http"
             }
         }
+
+        "h2" -> {
+            bean.type = "http"
+        }
     }
-    when (vmessQRCode.tls) {
-        "tls", "reality" -> {
+    when (vmessQRCode.tls?.lowercase()) {
+        "tls", "reality", "1", "true" -> {
             bean.security = "tls"
-            bean.sni = vmessQRCode.sni
+            bean.sni = vmessQRCode.sni ?: ""
             if (bean.sni.isNullOrBlank()) bean.sni = bean.host
-            bean.alpn = vmessQRCode.alpn
-            bean.utlsFingerprint = vmessQRCode.fp
+            bean.alpn = vmessQRCode.alpn ?: ""
+            bean.utlsFingerprint = vmessQRCode.fp ?: ""
         }
     }
 
@@ -448,7 +476,7 @@ fun StandardV2RayBean.toUriVMessVLESSTrojan(isTrojan: Boolean): String {
 
     when (type) {
         "tcp" -> {}
-        "ws", "http", "httpupgrade" -> {
+        "ws", "http", "httpupgrade", "xhttp" -> {
             if (host.isNotBlank()) {
                 builder.addQueryParameter("host", host)
             }
@@ -584,16 +612,38 @@ fun buildSingBoxOutboundStreamSettings(bean: StandardV2RayBean): V2RayTransportO
                 path = bean.path
             }
         }
+
+        "xhttp", "splithttp" -> {
+            error("XHTTP/SplitHTTP transport is not supported by sing-box v1.14.9")
+        }
     }
 
     return null
 }
 
-fun buildSingBoxOutboundTLS(bean: StandardV2RayBean): OutboundTLSOptions? {
+private fun rawQueryParamPreservingPlus(url: HttpUrl, name: String): String? {
+    val encoded = url.encodedQuery ?: return null
+    for (pair in encoded.split('&')) {
+        val eq = pair.indexOf('=')
+        if (eq <= 0) continue
+        val key = pair.substring(0, eq)
+        if (!key.equals(name, ignoreCase = true)) continue
+        val rawVal = pair.substring(eq + 1)
+        return runCatching {
+            java.net.URLDecoder.decode(rawVal.replace("+", "%2B"), java.nio.charset.StandardCharsets.UTF_8.name())
+        }.getOrDefault(rawVal)
+    }
+    return null
+}
+
+fun buildSingBoxOutboundTLS(
+    bean: StandardV2RayBean,
+    globalAllowInsecure: Boolean = DataStore.globalAllowInsecure,
+): OutboundTLSOptions? {
     if (bean.security != "tls") return null
     return OutboundTLSOptions().apply {
         enabled = true
-        insecure = bean.allowInsecure || DataStore.globalAllowInsecure
+        insecure = bean.allowInsecure || globalAllowInsecure
         if (bean.sni.isNotBlank()) server_name = bean.sni
         if (bean.alpn.isNotBlank()) alpn = bean.alpn.listByLineOrComma()
         if (bean.certificates.isNotBlank()) certificate = bean.certificates
@@ -615,15 +665,44 @@ fun buildSingBoxOutboundTLS(bean: StandardV2RayBean): OutboundTLSOptions? {
         if (bean.enableECH) {
             ech = OutboundECHOptions().apply {
                 enabled = true
-                if (bean.echConfig.isNotBlank()) {
-                    config = bean.echConfig.lines()
+                val rawEch = bean.echConfig.trim()
+                if (rawEch.isNotBlank()) {
+                    when {
+                        rawEch.contains("-----BEGIN ECH CONFIGS-----") -> {
+                            config = rawEch.lines()
+                        }
+
+                        // Xray v25 ECH-over-DoH syntax: `cloudflare-ech.com+https://dns.example/dns-query`
+                        rawEch.contains("+http://", ignoreCase = true) ||
+                            rawEch.contains("+https://", ignoreCase = true) ||
+                            rawEch.contains(" http://", ignoreCase = true) ||
+                            rawEch.contains(" https://", ignoreCase = true) -> {
+                            val domain = rawEch.substringBefore("+").substringBefore(" ").trim()
+                            if (domain.isNotEmpty()) {
+                                query_server_name = domain
+                            }
+                        }
+
+                        // Raw Base64 ECHConfigList: wrap in PEM required by sing-box v1.14.9
+                        else -> {
+                            val b64 = rawEch.replace("\r", "").replace("\n", "").replace(" ", "+")
+                            config = listOf(
+                                "-----BEGIN ECH CONFIGS-----",
+                                b64,
+                                "-----END ECH CONFIGS-----",
+                            )
+                        }
+                    }
                 }
             }
         }
     }
 }
 
-fun buildSingBoxOutboundStandardV2RayBean(bean: StandardV2RayBean): Outbound {
+fun buildSingBoxOutboundStandardV2RayBean(
+    bean: StandardV2RayBean,
+    globalAllowInsecure: Boolean = DataStore.globalAllowInsecure,
+): Outbound {
     when (bean) {
         is HttpBean -> {
             return Outbound_HTTPOptions().apply {
@@ -632,7 +711,7 @@ fun buildSingBoxOutboundStandardV2RayBean(bean: StandardV2RayBean): Outbound {
                 server_port = bean.serverPort
                 username = bean.username
                 password = bean.password
-                tls = buildSingBoxOutboundTLS(bean)
+                tls = buildSingBoxOutboundTLS(bean, globalAllowInsecure)
             }
         }
 
@@ -650,7 +729,7 @@ fun buildSingBoxOutboundStandardV2RayBean(bean: StandardV2RayBean): Outbound {
                     1 -> packet_encoding = "packetaddr"
                     2 -> packet_encoding = "xudp"
                 }
-                tls = buildSingBoxOutboundTLS(bean)
+                tls = buildSingBoxOutboundTLS(bean, globalAllowInsecure)
                 transport = buildSingBoxOutboundStreamSettings(bean)
             }
             return Outbound_VMessOptions().apply {
@@ -665,7 +744,7 @@ fun buildSingBoxOutboundStandardV2RayBean(bean: StandardV2RayBean): Outbound {
                     1 -> packet_encoding = "packetaddr"
                     2 -> packet_encoding = "xudp"
                 }
-                tls = buildSingBoxOutboundTLS(bean)
+                tls = buildSingBoxOutboundTLS(bean, globalAllowInsecure)
                 transport = buildSingBoxOutboundStreamSettings(bean)
             }
         }
@@ -676,7 +755,7 @@ fun buildSingBoxOutboundStandardV2RayBean(bean: StandardV2RayBean): Outbound {
                 server = bean.serverAddress
                 server_port = bean.serverPort
                 password = bean.password
-                tls = buildSingBoxOutboundTLS(bean)
+                tls = buildSingBoxOutboundTLS(bean, globalAllowInsecure)
                 transport = buildSingBoxOutboundStreamSettings(bean)
             }
         }
